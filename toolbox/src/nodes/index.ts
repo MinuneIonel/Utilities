@@ -1,5 +1,6 @@
 import type { Converter, NodeDef } from "../runtime/types";
 import { ASCII_CONVERTERS, asciiConvert, asciiRender, asciiText } from "./ascii";
+import { audioAnalyze } from "./analyze";
 import { AUDIO_CONVERTERS, audioConvert, audioCut, audioInput } from "./audio";
 import { ditherRecipe } from "./dither";
 import { download } from "./download";
@@ -39,6 +40,7 @@ export const NODE_DEFS: NodeDef[] = [
   extractAudio,
   audioConvert,
   audioCut,
+  audioAnalyze,
   asciiText,
   diacritics,
   pdfMerge,

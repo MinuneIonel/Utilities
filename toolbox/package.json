@@ -15,6 +15,7 @@
     "check:encode": "npm run build && node test/e2e/encode.mjs",
     "check:split": "npm run build && node test/e2e/split.mjs",
     "check:qr": "npm run build && node test/e2e/qr.mjs",
+    "check:analyze": "npm run build && node test/e2e/analyze.mjs",
     "check:alpha": "npm run build && node test/e2e/alpha.mjs",
     "check:removebg": "npm run build && node test/e2e/removebg.mjs",
     "dist": "tsc --noEmit && vite build && electron-builder --mac dmg --arm64 --publish never",

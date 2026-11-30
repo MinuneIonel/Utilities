@@ -71,7 +71,7 @@ export const saveText: NodeDef = {
   title: "Save text",
   hidden: true,
   category: "output",
-  description: "Writes text on Render. The extension follows the text's format (.txt, .html, .ans, .svg).",
+  description: "Writes text on Render. The extension follows the text's format (.txt, .html, .ans, .svg, .json).",
   inputs: [{ key: "text", label: "Text", type: "text" }],
   outputs: [{ key: "file", label: "File", type: "file" }],
   params: [{ key: "name", label: "File name", kind: "text" }],

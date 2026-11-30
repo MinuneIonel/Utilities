@@ -206,6 +206,27 @@ export const WORKFLOWS: Workflow[] = [
     },
   },
   {
+    id: "analyze-song",
+    title: "Find a song's key and BPM",
+    description: "Drop in a song (or a video) to see its key, tempo, loudness and energy. Save keeps the report as a text file.",
+    build: () =>
+      chain([
+        ["input.audio", {}],
+        ["audio.analyze", {}, "audio", "report"],
+        ["output.save-file", {}, "file"],
+      ]),
+    form: {
+      input: { node: 0, kind: "file", label: "Your song", accept: "audio/*,video/*" },
+      fields: [
+        { node: 1, param: "tempoRange", label: "BPM range" },
+        { node: 1, param: "format", label: "Save the report as" },
+      ],
+      preview: 1,
+      action: "Save report",
+      topic: "sound",
+    },
+  },
+  {
     id: "video-gif",
     title: "Video to GIF",
     description: "Drop in a short video and save it as a 480px GIF.",

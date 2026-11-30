@@ -20,7 +20,9 @@ export interface TextValue {
   kind: "text";
   text: string;
   /** What the text is, so a Save node can pick the extension. Plain when absent. */
-  format?: "plain" | "html" | "ansi" | "svg";
+  format?: "plain" | "html" | "ansi" | "svg" | "json";
+  /** The file name Save gives it when its own is left empty, without the extension ("text" when absent). */
+  name?: string;
 }
 
 /** An ASCII Lab character grid plus what's needed to draw it again. */
