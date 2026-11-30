@@ -12,6 +12,7 @@ export const TEXT_FILE: Record<string, { ext: string; mime: string }> = {
   html: { ext: "html", mime: "text/html" },
   ansi: { ext: "ans", mime: "text/plain" },
   svg: { ext: "svg", mime: "image/svg+xml" },
+  json: { ext: "json", mime: "application/json" },
 };
 
 const FORMATS: Record<string, { mime: string; ext: string }> = {
@@ -72,7 +73,7 @@ export const SAVE_CONVERTERS: Converter[] = [
     async convert(v) {
       const t = v as TextValue;
       const f = TEXT_FILE[t.format ?? "plain"] ?? TEXT_FILE.plain;
-      const file: FileValue = { kind: "file", name: `text.${f.ext}`, mime: f.mime, data: fromBytes(new TextEncoder().encode(t.text)) };
+      const file: FileValue = { kind: "file", name: `${t.name || "text"}.${f.ext}`, mime: f.mime, data: fromBytes(new TextEncoder().encode(t.text)) };
       return file;
     },
   },

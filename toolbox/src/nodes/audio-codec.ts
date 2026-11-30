@@ -5,7 +5,17 @@ import { FFmpeg } from "@ffmpeg/ffmpeg";
 import coreURL from "@ffmpeg/core?url";
 import wasmURL from "@ffmpeg/core/wasm?url";
 import { ALL_FORMATS, AudioSampleSink, BufferSource, Input } from "mediabunny";
-import { convertAudio, defaultSettings, FORMATS, isAudioFormat, type AudioFormat, type AudioSettings } from "../../../audio/src/engine";
+import {
+  AudioAnalyzer,
+  convertAudio,
+  defaultSettings,
+  FORMATS,
+  isAudioFormat,
+  readWav,
+  type AudioFeatures,
+  type AudioFormat,
+  type AudioSettings,
+} from "../../../audio/src/engine";
 import type { AudioValue, FileValue, ImageValue, Params, RunContext, Value } from "../runtime/types";
 import { fromBytes } from "./bytes";
 import { audioFormatOf, clipNames } from "./clips";
@@ -230,4 +240,70 @@ async function drawWaveform(a: AudioValue, width = 640, height = 160): Promise<I
   } finally {
     input.dispose?.();
   }
+}
+
+/** What Analyze audio found in a sound, plus what the file itself says (its codec and bitrate). */
+export interface SoundFeatures extends AudioFeatures {
+  codec?: string;
+  /** kbps, for compressed sound. */
+  kbps?: number;
+}
+
+const analyses = new WeakMap<Uint8Array, Promise<SoundFeatures>>();
+
+/**
+ * Decodes the whole sound and gathers its key, tempo and loudness features (Audio Lab's analysis
+ * engine). Done once per sound: changing the node's settings only re-reads the features.
+ */
+export function analyze(a: AudioValue, ctx: RunContext): Promise<SoundFeatures> {
+  let p = analyses.get(a.bytes);
+  if (!p) {
+    p = analyzeNow(a, ctx);
+    analyses.set(a.bytes, p);
+    p.catch(() => analyses.delete(a.bytes));
+  }
+  return p;
+}
+
+async function analyzeNow(a: AudioValue, ctx: RunContext): Promise<SoundFeatures> {
+  ctx.progress?.(-1, "Listening…");
+  const input = new Input({ source: new BufferSource(a.bytes), formats: ALL_FORMATS });
+  let info: { codec?: string; kbps?: number } = {};
+  try {
+    const track = await input.getPrimaryAudioTrack();
+    if (!track) throw new Error("This file has no sound");
+    const bps = await track.computePacketStats(200).then((s) => s.averageBitrate).catch(() => 0);
+    info = { codec: track.codec ?? undefined, kbps: bps > 0 ? Math.round(bps / 1000) : undefined };
+    if (await track.canDecode()) {
+      const total = (await input.computeDuration()) || a.duration || 0;
+      let analyzer: AudioAnalyzer | undefined;
+      let planes: Float32Array[] = [];
+      for await (const s of new AudioSampleSink(track).samples()) {
+        try {
+          if (ctx.signal?.aborted) throw new Error("Cancelled");
+          analyzer ??= new AudioAnalyzer(s.sampleRate, s.numberOfChannels);
+          if (planes.length !== s.numberOfChannels || planes[0].length !== s.numberOfFrames)
+            planes = Array.from({ length: s.numberOfChannels }, () => new Float32Array(s.numberOfFrames));
+          for (let c = 0; c < planes.length; c++) s.copyTo(planes[c], { planeIndex: c, format: "f32-planar" });
+          analyzer.push(planes);
+          if (total) ctx.progress?.(Math.min(0.99, (s.timestamp + s.duration) / total), "Listening…");
+        } finally {
+          s.close();
+        }
+      }
+      if (analyzer) return { ...analyzer.features(), ...info };
+    }
+  } catch (e) {
+    if (ctx.signal?.aborted || /no sound/.test((e as Error).message)) throw e;
+    // Fall through to ffmpeg, which reads more kinds of sound than the browser.
+  } finally {
+    input.dispose?.();
+  }
+  // A sound the browser can't decode: ffmpeg turns it into WAV, which is read here.
+  const out = await encode(a, { ...defaultSettings(), format: "wav" }, "analysis.wav", ctx, "Decoding");
+  const { sampleRate, planes } = readWav(out.bytes);
+  const analyzer = new AudioAnalyzer(sampleRate, planes.length);
+  const block = 65536;
+  for (let i = 0; i < (planes[0]?.length ?? 0); i += block) analyzer.push(planes.map((p) => p.subarray(i, i + block)));
+  return { ...analyzer.features(), ...info };
 }
