@@ -19,7 +19,7 @@ import onnx
 import onnxruntime as ort
 import torch
 from huggingface_hub import hf_hub_download
-from onnxconverter_common import float16
+from onnx import helper, numpy_helper
 
 from ben3.model import DPTSegmentation
 
@@ -37,6 +37,35 @@ class Ben3Mask(torch.nn.Module):
         best = scores.argmax(dim=1)  # (B,)
         idx = best.view(-1, 1, 1, 1).expand(-1, 1, masks.shape[2], masks.shape[3])
         return torch.sigmoid(torch.gather(masks, 1, idx))
+
+
+def weights_fp16(m):
+    """Stores the big float weights as fp16 with a Cast back to fp32 after each one.
+    Halves the download; ONNX Runtime folds the casts when it loads the model, so it
+    computes in fp32 like the original."""
+    g = m.graph
+    keep, casts = [], []
+    for t in g.initializer:
+        if t.data_type == onnx.TensorProto.FLOAT and np.prod(t.dims) >= 1024:
+            a = numpy_helper.to_array(t).astype(np.float16)
+            h = numpy_helper.from_array(a, t.name + "_fp16")
+            keep.append(h)
+            casts.append(helper.make_node("Cast", [h.name], [t.name], to=onnx.TensorProto.FLOAT, name=t.name + "_cast"))
+        else:
+            keep.append(t)
+    del g.initializer[:]
+    g.initializer.extend(keep)
+    nodes = casts + list(g.node)
+    del g.node[:]
+    g.node.extend(nodes)
+    return m
+
+
+def full_fp16(src, dst):
+    """Everything in fp16 (faster on GPUs), fp32 input and output. May not convert."""
+    from onnxruntime.transformers.float16 import convert_float_to_float16
+    m = onnx.load(src)
+    onnx.save(convert_float_to_float16(m, keep_io_types=True, op_block_list=["Cos", "Sin", "Range", "ArgMax"]), dst)
 
 
 def sha256(p):
@@ -80,10 +109,23 @@ def main():
         m = onnx.load(str(f32))
         onnx.checker.check_model(m)
         f16 = out / f"ben3-{n}-fp16.onnx"
-        onnx.save(float16.convert_float_to_float16(m, keep_io_types=True), str(f16))
+        onnx.save(weights_fp16(m), str(f16))
+        files = [f32, f16]
+        full = out / f"ben3-{n}-fp16full.onnx"
+        try:
+            full_fp16(str(f32), str(full))
+            files.append(full)
+        except Exception as e:
+            print("full fp16 conversion failed:", e)
 
-        for f in (f32, f16):
-            sess = ort.InferenceSession(str(f), providers=["CPUExecutionProvider"])
+        for f in files:
+            try:
+                sess = ort.InferenceSession(str(f), providers=["CPUExecutionProvider"])
+            except Exception as e:
+                print(f.name, "does not load:", str(e)[:300])
+                report["files"][f.name] = {"error": str(e)[:300]}
+                f.unlink()
+                continue
             sess.run(None, {"input": x})  # warm-up
             t0 = time.time()
             got = sess.run(None, {"input": x})[0]

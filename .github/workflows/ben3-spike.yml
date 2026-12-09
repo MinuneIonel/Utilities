@@ -24,7 +24,7 @@ jobs:
       - name: Install
         run: |
           pip install --index-url https://download.pytorch.org/whl/cpu torch==2.7.1
-          pip install "git+https://github.com/PramaLLC/BEN3.git" transformers==4.57.1 onnx==1.17.0 onnxruntime==1.23.2 onnxconverter-common==1.16.0 "numpy<2" scikit-image pillow huggingface_hub
+          pip install "git+https://github.com/PramaLLC/BEN3.git" transformers==4.57.1 onnx==1.17.0 onnxruntime==1.23.2 "numpy<2" scikit-image pillow huggingface_hub
       - name: Convert to ONNX (512 and 1024, fp32 and fp16)
         run: python spikes/ben3/export.py out 512 1024
       - name: Compare with IS-Net
