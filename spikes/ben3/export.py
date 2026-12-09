@@ -78,7 +78,7 @@ def sha256(p):
 
 def main():
     out = Path(sys.argv[1])
-    sizes = [int(s) for s in sys.argv[2:]] or [512, 1024]
+    sizes = [int(s) for s in sys.argv[2:] if s.isdigit()] or [512, 1024]
     out.mkdir(parents=True, exist_ok=True)
     ckpt = hf_hub_download(REPO, "ben3.pth", revision=REVISION)
     print("checkpoint", ckpt, Path(ckpt).stat().st_size, "bytes")
@@ -111,12 +111,14 @@ def main():
         f16 = out / f"ben3-{n}-fp16.onnx"
         onnx.save(weights_fp16(m), str(f16))
         files = [f32, f16]
-        full = out / f"ben3-{n}-fp16full.onnx"
-        try:
-            full_fp16(str(f32), str(full))
-            files.append(full)
-        except Exception as e:
-            print("full fp16 conversion failed:", e)
+        del m
+        if "--full-fp16" in sys.argv:
+            full = out / f"ben3-{n}-fp16full.onnx"
+            try:
+                full_fp16(str(f32), str(full))
+                files.append(full)
+            except Exception as e:
+                print("full fp16 conversion failed:", e)
 
         for f in files:
             try:
@@ -139,7 +141,13 @@ def main():
                 "ort_cpu_seconds": round(ort_s, 3), "torch_cpu_seconds": round(torch_s, 3), "ops": ops,
             }
             print(f.name, json.dumps(report["files"][f.name], indent=None)[:400])
-    (out / "report.json").write_text(json.dumps(report, indent=2))
+            del sess
+    rp = out / "report.json"
+    if rp.exists():  # one run per size: merge
+        old = json.loads(rp.read_text())
+        old["files"].update(report["files"])
+        report = old
+    rp.write_text(json.dumps(report, indent=2))
 
 
 if __name__ == "__main__":
