@@ -1,0 +1,52 @@
+# One-off spike: converts the open BEN3 background model to ONNX, checks the ONNX
+# matches PyTorch, and puts it next to Toolbox's current Best model on a few photos.
+# Runs on pushes to the spike branch that touch spikes/ben3; results are the run's artifacts.
+name: BEN3 spike
+
+on:
+  push:
+    branches: ["claude/project-thread-tck5i6"]
+    paths: ["spikes/ben3/**", ".github/workflows/ben3-spike.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  convert:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install
+        run: |
+          pip install --index-url https://download.pytorch.org/whl/cpu torch==2.5.1
+          pip install "git+https://github.com/PramaLLC/BEN3.git" "transformers>=4.56" onnx==1.17.0 onnxruntime==1.20.1 onnxconverter-common==1.14.0 scikit-image pillow huggingface_hub
+      - name: Convert to ONNX (512 and 1024, fp32 and fp16)
+        run: python spikes/ben3/export.py out 512 1024
+      - name: Compare with IS-Net
+        run: |
+          curl -sSfL -o isnet.onnx https://github.com/danielgatis/rembg/releases/download/v0.0.0/isnet-general-use.onnx
+          python spikes/ben3/fetch_images.py images
+          python spikes/ben3/compare.py out/ben3-1024-fp16.onnx isnet.onnx images compare
+      - name: Summary
+        if: always()
+        run: |
+          echo '```' >> $GITHUB_STEP_SUMMARY
+          cat out/report.json compare/compare.json >> $GITHUB_STEP_SUMMARY 2>/dev/null || true
+          echo '```' >> $GITHUB_STEP_SUMMARY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ben3-compare
+          path: |
+            out/report.json
+            compare/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ben3-onnx
+          path: out/*.onnx
+          compression-level: 0

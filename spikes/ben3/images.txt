@@ -1,0 +1,7 @@
+# Extra test photos from Wikimedia Commons (fur, hair, fine detail). Missing ones are skipped.
+https://commons.wikimedia.org/wiki/Special:FilePath/Cat_November_2010-1a.jpg?width=1280
+https://commons.wikimedia.org/wiki/Special:FilePath/Golde33443.jpg?width=1280
+https://commons.wikimedia.org/wiki/Special:FilePath/Sunflower_from_Silesia2.jpg?width=1280
+https://commons.wikimedia.org/wiki/Special:FilePath/Lionel_Messi_20180626.jpg?width=1280
+https://commons.wikimedia.org/wiki/Special:FilePath/Felis_catus-cat_on_snow.jpg?width=1280
+https://commons.wikimedia.org/wiki/Special:FilePath/Bicycle_in_Amsterdam.jpg?width=1280
