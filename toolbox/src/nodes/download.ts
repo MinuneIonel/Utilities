@@ -8,6 +8,26 @@ import { bytesOfDisk, diskMedia } from "./source";
 import { soundOf, videoCodec } from "./video";
 import { explainYtdlp, isBotCheck, pauseBefore, SIGN_IN_BROWSERS, signInArgs } from "./ytdlp-help";
 
+/** Rejects loopback, private, link-local and metadata addresses to avoid SSRF from untrusted graphs. */
+function isPublicHttpUrl(raw: string): boolean {
+  let u: URL;
+  try {
+    u = new URL(raw);
+  } catch {
+    return false;
+  }
+  if (u.protocol !== "http:" && u.protocol !== "https:") return false;
+  const host = u.hostname.replace(/^\[|\]$/g, "").toLowerCase();
+  if (!host || host === "localhost" || host.endsWith(".localhost") || host === "metadata.google.internal" || host === "metadata") return false;
+  const ipv4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(host);
+  if (ipv4) {
+    const [a, b] = ipv4.slice(1).map(Number);
+    if (a === 0 || a === 10 || a === 127 || (a === 169 && b === 254) || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168) || (a === 100 && b >= 64 && b <= 127)) return false;
+  }
+  if (host.includes(":") && (host === "::" || host === "::1" || host.startsWith("fc") || host.startsWith("fd") || /^fe[89ab]/i.test(host) || host.startsWith("::ffff:"))) return false;
+  return true;
+}
+
 const MIME: Record<string, string> = {
   mp4: "video/mp4",
   webm: "video/webm",
@@ -313,6 +333,7 @@ export const download: NodeDef = {
     const url = String(params.url ?? "").trim();
     if (!url) throw new Error("Paste a link in the inspector");
     if (!/^https?:\/\//i.test(url)) throw new Error("Links start with http:// or https://");
+    if (!isPublicHttpUrl(url)) throw new Error("Toolbox only downloads from public internet addresses");
     const quality = String(params.quality || "1080");
     if (wantsPlaylist(params)) return runPlaylist(url, quality, params, ctx);
     const file = await fetchOnce(url, quality, params.signIn, ctx);

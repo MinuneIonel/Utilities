@@ -9,6 +9,7 @@ import { chmod, copyFile, link, mkdir, mkdtemp, readFile, readdir, rename, rm, s
 import { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
+import { validateToolArgs } from "./tool-policy.js";
 
 const exe = (name) => (process.platform === "win32" ? `${name}.exe` : name);
 const SYSTEM_DIRS = ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin"];
@@ -153,6 +154,7 @@ const stopped = new Set();
  * doesn't need its bytes). A failed run keeps nothing.
  */
 async function run(sender, id, tool, args, files, stdin = false, opts = {}) {
+  validateToolArgs(tool, args);
   const keep = !!opts?.keep && !!scratch;
   let stream;
   if (stdin) {
@@ -191,6 +193,8 @@ async function run(sender, id, tool, args, files, stdin = false, opts = {}) {
       // it needs no rights on the same drive. Only a file on another drive is copied.
       if (file && typeof file === "object" && "path" in file) {
         if (!mayRead(file.path)) throw new Error(`Toolbox wasn't given ${path.basename(String(file.path))}: drop it in again`);
+        const st = await stat(file.path).catch(() => null);
+        if (!st?.isFile()) throw new Error(`Can't read ${path.basename(String(file.path))}`);
         await symlink(file.path, to)
           .catch(() => link(file.path, to))
           .catch(() => copyFile(file.path, to));
