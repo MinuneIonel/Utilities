@@ -52,7 +52,7 @@ export function subFolder(folder, sub) {
 
 /** A single safe file name for Save: non-empty, not "."/"..", not a hidden dotfile, no control chars. */
 export function isSafeSaveName(name) {
-  if (typeof name !== "string" || !name) return false;
+  if (typeof name !== "string" || !name || /[\\/]/.test(name)) return false;
   const base = path.basename(name);
   return base === name && base !== "." && base !== ".." && !base.startsWith(".") && !/[\x00-\x1f\x7f]/.test(base);
 }
@@ -72,9 +72,10 @@ export function isSafeSaveFolder(folder) {
   if (typeof folder !== "string" || !folder || !path.isAbsolute(folder) || /[\x00-\x1f\x7f]/.test(folder)) return false;
   const resolved = path.resolve(folder);
   const norm = resolved.replace(/\\/g, "/");
-  const segs = norm.split("/").filter(Boolean);
+  const noDrive = norm.replace(/^[a-z]:/i, "");
+  const segs = noDrive.split("/").filter(Boolean);
   if (segs.some((s) => s.startsWith("."))) return false;
-  if (BLOCKED_DIR_PREFIXES.some((p) => norm === p || norm.startsWith(`${p}/`))) return false;
+  if (BLOCKED_DIR_PREFIXES.some((p) => noDrive === p || noDrive.startsWith(`${p}/`))) return false;
   if (BLOCKED_DIR_PARTS.some((re) => re.test(norm))) return false;
   return true;
 }
