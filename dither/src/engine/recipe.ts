@@ -85,17 +85,42 @@ export function renderFrom(rgb: Float32Array, src: Uint8ClampedArray, w: number,
   return { rgba, indices: ctx.indices, palette: ctx.indices ? ctx.palette : undefined, ms: now() - t0 };
 }
 
+const HEX_COLOR = /^#[0-9a-f]{6}$/i;
+
+function sanitizeStepParams(type: string, raw: unknown): Record<string, ParamValue> {
+  const def = stepDef(type);
+  const src = raw && typeof raw === "object" && !Array.isArray(raw) ? (raw as Record<string, unknown>) : {};
+  const out: Record<string, ParamValue> = {};
+  for (const p of def?.params ?? []) {
+    const v = src[p.key];
+    if (p.kind === "range") {
+      const n = Number(v);
+      out[p.key] = v !== undefined && Number.isFinite(n) ? Math.max(p.min, Math.min(p.max, n)) : p.default;
+    } else if (p.kind === "toggle") {
+      out[p.key] = typeof v === "boolean" ? v : p.default;
+    } else if (p.kind === "select") {
+      out[p.key] = typeof v === "string" && p.options.some((o) => o.value === v) ? v : p.default;
+    } else if (p.kind === "colors") {
+      const list = Array.isArray(v)
+        ? v.filter((c): c is string => typeof c === "string" && HEX_COLOR.test(c.trim())).map((c) => c.trim().toLowerCase()).slice(0, 256)
+        : [];
+      out[p.key] = list.length >= 2 ? list : [...p.default];
+    }
+  }
+  return out;
+}
+
 /** Validates and normalises an imported recipe, dropping unknown steps. */
 export function parseRecipe(json: unknown): Recipe {
   const r = json as Partial<Recipe>;
   if (!r || typeof r !== "object" || !Array.isArray(r.steps)) throw new Error("Not a dither recipe");
   return {
     version: 1,
-    name: typeof r.name === "string" ? r.name : "Imported",
+    name: typeof r.name === "string" ? r.name.slice(0, 120) : "Imported",
     pixelSize: Math.max(1, Math.min(32, Number(r.pixelSize) || 1)),
     steps: r.steps
       .filter((s) => s && typeof s.type === "string" && stepDef(s.type))
-      .map((s) => ({ ...newStep(s.type, s.params), enabled: s.enabled !== false })),
+      .map((s) => ({ ...newStep(s.type, sanitizeStepParams(s.type, s.params)), enabled: s.enabled !== false })),
   };
 }
 

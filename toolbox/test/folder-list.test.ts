@@ -21,6 +21,10 @@ test("patterns: * is any run of characters, ? one, case doesn't matter, empty ma
   assert.ok(matchesPattern("a+b (1).*", "a+b (1).jpg"), "regex characters are plain");
   assert.ok(matchesPattern("", "anything"));
   assert.ok(matchesPattern("  ", "anything"));
+  // Pathological multi-star pattern completes linearly without ReDoS.
+  const t0 = Date.now();
+  assert.equal(matchesPattern("*a*a*a*a*a*a*a*a*a*a*a*a*a*a*a*a*b", "a".repeat(60)), false);
+  assert.ok(Date.now() - t0 < 200);
 });
 
 test("filters: hidden files and other kinds are left out", () => {

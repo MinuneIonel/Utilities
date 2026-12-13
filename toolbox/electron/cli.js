@@ -1,7 +1,7 @@
 // Running a saved graph from the command line, without the window:
 //   Toolbox --run graph.toolbox [--set <node>.<param>=<value>]... [--input <node>=<file>]... [--out <folder>] [--quiet]
 // This reads the arguments and finds the files they name. No Electron here, so the tests can run it in plain Node.
-import { mkdirSync, readFileSync, readdirSync, renameSync, statSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
 
 /** How to use it, printed after a mistake in the arguments. */
@@ -129,14 +129,32 @@ export function commandLinePaths(run, inputs = run.inputs) {
 
 /**
  * A read check for one run: true for a path in `paths`, or anywhere inside one of `folders`
- * (a folder given with --input is read as a whole).
+ * (a folder given with --input is read as a whole). Resolves symlinks when targets exist so a
+ * symlink inside an allowed folder can't escape outside it.
  */
 export function runAllowList(paths, folders = []) {
-  const set = new Set(paths.map((p) => path.resolve(p)));
-  const dirs = folders.map((d) => path.resolve(d) + path.sep);
+  const realOrResolve = (p) => {
+    try {
+      return realpathSync(p);
+    } catch {
+      return path.resolve(p);
+    }
+  };
+  const set = new Set();
+  for (const p of paths) {
+    set.add(path.resolve(p));
+    set.add(realOrResolve(p));
+  }
+  const dirs = [];
+  for (const d of folders) {
+    const res = path.resolve(d) + path.sep;
+    const real = realOrResolve(d) + path.sep;
+    dirs.push(res);
+    if (real !== res) dirs.push(real);
+  }
   return (p) => {
     if (typeof p !== "string" || !p || !path.isAbsolute(p)) return false;
-    const r = path.resolve(p);
+    const r = realOrResolve(p);
     return set.has(r) || dirs.some((d) => r.startsWith(d));
   };
 }

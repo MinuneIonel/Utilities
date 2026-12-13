@@ -29,7 +29,11 @@ contextBridge.exposeInMainWorld("toolbox", {
   checkUpdate: (strict) => ipcRenderer.invoke("check-update", strict),
   downloadUpdate: () => ipcRenderer.invoke("update-download"),
   installUpdate: () => ipcRenderer.invoke("update-install"),
-  onUpdateProgress: (handler) => ipcRenderer.on("update-progress", (_e, fraction) => handler(fraction)),
+  onUpdateProgress: (handler) => {
+    const fn = (_e, fraction) => handler(fraction);
+    ipcRenderer.on("update-progress", fn);
+    return () => ipcRenderer.removeListener("update-progress", fn);
+  },
   /** Where a dropped or chosen file is on disk ("" for files that aren't). */
   pathForFile: (file) => {
     let p = "";
@@ -43,7 +47,11 @@ contextBridge.exposeInMainWorld("toolbox", {
     return p;
   },
   adoptAutosave: (texts) => ipcRenderer.invoke("adopt-autosave", texts),
-  onMenu: (handler) => ipcRenderer.on("menu", (_e, command) => handler(command)),
+  onMenu: (handler) => {
+    const fn = (_e, command) => handler(command);
+    ipcRenderer.on("menu", fn);
+    return () => ipcRenderer.removeListener("menu", fn);
+  },
   toolsInfo: () => ipcRenderer.invoke("tools-info"),
   runTool: (id, tool, args, files, opts) => ipcRenderer.invoke("tool-run", id, tool, args, files, opts),
   openTool: (id, tool, args, files, opts) => ipcRenderer.invoke("tool-open", id, tool, args, files, opts),
@@ -51,7 +59,11 @@ contextBridge.exposeInMainWorld("toolbox", {
   endTool: (id) => ipcRenderer.invoke("tool-end", id),
   cancelTool: (id) => ipcRenderer.invoke("tool-cancel", id),
   getModel: (id, file) => ipcRenderer.invoke("model-get", id, file),
-  onToolProgress: (handler) => ipcRenderer.on("tool-progress", (_e, id, fraction, label) => handler(id, fraction, label)),
+  onToolProgress: (handler) => {
+    const fn = (_e, id, fraction, label) => handler(id, fraction, label);
+    ipcRenderer.on("tool-progress", fn);
+    return () => ipcRenderer.removeListener("tool-progress", fn);
+  },
   /** A run from the command line: the window says it's ready, and the main process sends the graph. */
   onHeadlessRun: (handler) => {
     ipcRenderer.once("headless-run", (_e, req) => handler(req));

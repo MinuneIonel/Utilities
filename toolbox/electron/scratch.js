@@ -2,7 +2,7 @@
 // on disk instead of in the window's memory, and Save copies them from here. One folder per run
 // of the app, removed when it quits; folders a crashed run left behind go after a day.
 // No Electron here, so the tests can run it in plain Node.
-import { mkdirSync, readdirSync, rmSync, statSync } from "node:fs";
+import { lstatSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
 import { copyFile, open, rename, rm, stat } from "node:fs/promises";
 import path from "node:path";
 
@@ -17,7 +17,7 @@ const safeName = (name) => String(name || "file").replace(/[\\/:*?"<>|\x00-\x1f]
  * @param {{ pid?: number, now?: number }} [opts]
  */
 export function createScratch(root, { pid = process.pid, now = Date.now() } = {}) {
-  const dir = path.join(root, `${PREFIX}${pid}`);
+  const dir = mkdtempSync(path.join(root, `${PREFIX}${pid}-`));
   // Folders other runs left behind (a crash, a forced quit) once they're a day old; a second
   // Toolbox running right now keeps its own.
   try {
@@ -25,7 +25,8 @@ export function createScratch(root, { pid = process.pid, now = Date.now() } = {}
       if (!name.startsWith(PREFIX) || name === path.basename(dir)) continue;
       const p = path.join(root, name);
       try {
-        if (now - statSync(p).mtimeMs > DAY) rmSync(p, { recursive: true, force: true });
+        const st = lstatSync(p);
+        if (st.isDirectory() && !st.isSymbolicLink() && now - st.mtimeMs > DAY) rmSync(p, { recursive: true, force: true });
       } catch {
         // Gone already, or not ours to remove.
       }
@@ -33,7 +34,6 @@ export function createScratch(root, { pid = process.pid, now = Date.now() } = {}
   } catch {
     // No temp folder to look in: nothing to clean.
   }
-  mkdirSync(dir, { recursive: true });
 
   let n = 0;
   /** Files being written, by the id the window gave them. */

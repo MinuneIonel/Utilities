@@ -22,10 +22,30 @@ export const naturalCompare = (a, b) => collator.compare(a, b) || (a < b ? -1 : 
 
 /** A file-name pattern ("IMG_*", "*.jpg", "photo-??"): * is any run of characters, ? one. Empty matches everything. */
 export function matchesPattern(pattern, name) {
-  const p = String(pattern ?? "").trim();
+  const p = String(pattern ?? "").trim().toLowerCase();
   if (!p) return true;
-  const re = p.replace(/[.+^${}()|[\]\\]/g, "\\$&").replace(/\*/g, ".*").replace(/\?/g, ".");
-  return new RegExp(`^${re}$`, "i").test(name);
+  const s = String(name ?? "").toLowerCase();
+  // Linear-time two-pointer wildcard match (avoids regex backtracking / ReDoS).
+  let pi = 0;
+  let si = 0;
+  let star = -1;
+  let match = 0;
+  while (si < s.length) {
+    if (pi < p.length && (p[pi] === "?" || p[pi] === s[si])) {
+      pi++;
+      si++;
+    } else if (pi < p.length && p[pi] === "*") {
+      star = pi++;
+      match = si;
+    } else if (star >= 0) {
+      pi = star + 1;
+      si = ++match;
+    } else {
+      return false;
+    }
+  }
+  while (pi < p.length && p[pi] === "*") pi++;
+  return pi === p.length;
 }
 
 /** Whether a file name passes the listing's filters: not hidden, one of `exts`, and matching `pattern`. */

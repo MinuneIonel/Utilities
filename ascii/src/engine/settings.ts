@@ -83,7 +83,13 @@ const clamp = (v: unknown, lo: number, hi: number, d: number) => {
   return Number.isFinite(n) ? Math.max(lo, Math.min(hi, n)) : d;
 };
 const oneOf = <T extends string>(v: unknown, opts: readonly T[], d: T): T => (opts.includes(v as T) ? (v as T) : d);
-const color = (v: unknown, d: string) => (typeof v === "string" && /^(#[0-9a-f]{6}|transparent)$/i.test(v) ? v : d);
+const fgColor = (v: unknown, d: string) => (typeof v === "string" && /^#[0-9a-f]{6}$/i.test(v) ? v : d);
+const bgColor = (v: unknown, d: string) => (typeof v === "string" && /^(#[0-9a-f]{6}|transparent)$/i.test(v) ? v : d);
+const cleanCustom = (v: unknown, d: string) => {
+  if (typeof v !== "string") return d;
+  const cleaned = v.replace(/[\x00-\x1f\x7f-\x9f]/g, "").slice(0, 256);
+  return cleaned || d;
+};
 
 /** Validates and normalises imported settings, filling gaps with defaults. */
 export function parseSettings(json: unknown): Settings {
@@ -95,7 +101,7 @@ export function parseSettings(json: unknown): Settings {
     name: typeof s.name === "string" ? s.name : "Imported",
     mode: oneOf(s.mode, ["ramp", "braille"] as const, d.mode),
     charset: typeof s.charset === "string" ? s.charset : d.charset,
-    custom: typeof s.custom === "string" ? s.custom.slice(0, 256) : d.custom,
+    custom: cleanCustom(s.custom, d.custom),
     sortByInk: s.sortByInk === true,
     columns: Math.round(clamp(s.columns, 10, 600, d.columns)),
     font: typeof s.font === "string" && FONTS.some((f) => f.id === s.font) ? s.font : d.font,
@@ -111,8 +117,8 @@ export function parseSettings(json: unknown): Settings {
     edges: clamp(s.edges, 0, 1, d.edges),
     edgesOnly: s.edgesOnly === true,
     colorMode: oneOf(s.colorMode, ["mono", "color"] as const, d.colorMode),
-    fg: color(s.fg, d.fg),
-    bg: color(s.bg, d.bg),
+    fg: fgColor(s.fg, d.fg),
+    bg: bgColor(s.bg, d.bg),
     saturation: clamp(s.saturation, 0, 3, d.saturation),
   };
 }

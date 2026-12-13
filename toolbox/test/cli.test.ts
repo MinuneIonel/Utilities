@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
@@ -98,6 +98,16 @@ test("a run may read what its command line names, and nothing else", () => {
   assert.ok(!ok(path.join(tmp, "two.png")));
   assert.ok(!ok(`${dir}-other/x.png`));
   assert.ok(!ok("relative.png"));
+  // A real symlink inside an allowed folder pointing outside must be refused.
+  const secret = path.join(tmp, "secret.txt");
+  writeFileSync(secret, "secret");
+  const escapeLink = path.join(dir, "escape.txt");
+  try {
+    symlinkSync(secret, escapeLink);
+    assert.equal(ok(escapeLink), false);
+  } catch {
+    /* symlinks unavailable on this system */
+  }
 });
 
 test("what each Save node wrote is kept per graph, across runs", () => {

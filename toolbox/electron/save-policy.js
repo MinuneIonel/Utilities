@@ -43,9 +43,80 @@ export function subFolder(folder, sub) {
   if (!s) return folder;
   const parts = s.split(/[\\/]+/).filter(Boolean);
   const leaves = () => new Error("A sub-folder must stay inside the Save folder");
-  if (path.isAbsolute(s) || /^[a-zA-Z]:/.test(s) || parts.some((p) => p === ".." || p === ".")) throw leaves();
+  if (path.isAbsolute(s) || /^[a-zA-Z]:/.test(s) || parts.some((p) => p === ".." || p === "." || p.startsWith("."))) throw leaves();
   const target = path.join(folder, ...parts);
   const r = path.relative(path.resolve(folder), path.resolve(target));
   if (!r || r.startsWith("..") || path.isAbsolute(r)) throw leaves();
   return target;
+}
+
+/** A single safe file name for Save: non-empty, not "."/"..", not a hidden dotfile, no control chars. */
+export function isSafeSaveName(name) {
+  if (typeof name !== "string" || !name) return false;
+  const base = path.basename(name);
+  return base === name && base !== "." && base !== ".." && !base.startsWith(".") && !/[\x00-\x1f\x7f]/.test(base);
+}
+
+const BLOCKED_DIR_PREFIXES = ["/System", "/etc", "/usr", "/bin", "/sbin", "/private/etc"];
+const BLOCKED_DIR_PARTS = [
+  /\/Library\/Launch(Agents|Daemons)(\/|$)/i,
+  /\/Start Menu\/Programs\/Startup(\/|$)/i,
+  /^[a-z]:\/(Windows|Program Files( \(x86\))?)(\/|$)/i,
+];
+
+/**
+ * Whether a Save folder named in a `.toolbox` graph is safe to allow without risking hidden
+ * config directories (`~/.ssh`, `~/.config`), autostart folders, or OS system directories.
+ */
+export function isSafeSaveFolder(folder) {
+  if (typeof folder !== "string" || !folder || !path.isAbsolute(folder) || /[\x00-\x1f\x7f]/.test(folder)) return false;
+  const resolved = path.resolve(folder);
+  const norm = resolved.replace(/\\/g, "/");
+  const segs = norm.split("/").filter(Boolean);
+  if (segs.some((s) => s.startsWith("."))) return false;
+  if (BLOCKED_DIR_PREFIXES.some((p) => norm === p || norm.startsWith(`${p}/`))) return false;
+  if (BLOCKED_DIR_PARTS.some((re) => re.test(norm))) return false;
+  return true;
+}
+
+/** Every safe Save target folder a graph's `output.save-file` nodes name, once each. */
+export function saveFoldersInGraph(text) {
+  let g;
+  try {
+    g = JSON.parse(text);
+  } catch {
+    return [];
+  }
+  const found = new Set();
+  for (const n of Array.isArray(g?.nodes) ? g.nodes : []) {
+    if (n?.type !== "output.save-file") continue;
+    const f = n?.params?.folder;
+    if (typeof f === "string" && isSafeSaveFolder(f)) found.add(path.resolve(f));
+  }
+  return [...found];
+}
+
+/** Clears `params.signIn` on Download nodes when opening an untrusted `.toolbox` file from outside. */
+export function stripUntrustedSignIn(text) {
+  let g;
+  try {
+    g = JSON.parse(text);
+  } catch {
+    return text;
+  }
+  let changed = false;
+  for (const n of Array.isArray(g?.nodes) ? g.nodes : []) {
+    if (n?.type === "input.download" && n?.params && typeof n.params === "object" && n.params.signIn) {
+      n.params.signIn = "";
+      changed = true;
+    }
+  }
+  return changed ? JSON.stringify(g) : text;
+}
+
+const EXECUTABLE_EXT = /\.(app|exe|bat|cmd|com|msi|ps1|vbs|js|cjs|mjs|sh|zsh|bash|command|tool|workflow|desktop|appimage|dmg|pkg|scr|hta|jar|py|rb|pl)$/i;
+
+/** Refuses opening executable/script/installer files via `shell.openPath`. */
+export function isSafeToOpenPath(p) {
+  return typeof p === "string" && p.length > 0 && !EXECUTABLE_EXT.test(p);
 }

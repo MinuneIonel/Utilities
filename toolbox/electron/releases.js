@@ -20,7 +20,18 @@ const ASSETS = {
 /** The release's file for `platform`/`arch`, with its size and sha256 (hex, when GitHub lists one). */
 export function pickAsset(release, platform, arch) {
   const pattern = ASSETS[`${platform}-${arch}`];
-  const asset = pattern && release.assets?.find((a) => pattern.test(a.name));
+  const asset =
+    pattern &&
+    release.assets?.find(
+      (a) =>
+        typeof a?.name === "string" &&
+        !a.name.includes("/") &&
+        !a.name.includes("\\") &&
+        !a.name.includes("..") &&
+        pattern.test(a.name) &&
+        typeof a?.browser_download_url === "string" &&
+        /^https:\/\//i.test(a.browser_download_url),
+    );
   if (!asset) return null;
   const sha256 = /^sha256:([0-9a-f]{64})$/i.exec(asset.digest ?? "")?.[1]?.toLowerCase() ?? null;
   return { name: asset.name, url: asset.browser_download_url, size: asset.size, sha256 };
@@ -28,8 +39,18 @@ export function pickAsset(release, platform, arch) {
 
 /** The newest published Toolbox release in GitHub's release list, when it's newer than `current`. */
 export function newestRelease(releases, current, platform, arch) {
-  const latest = releases.find((r) => !r.draft && !r.prerelease && /^toolbox-v\d/.test(r.tag_name));
-  const version = latest?.tag_name.replace(/^toolbox-v/, "");
-  if (!version || !newer(version, current)) return null;
-  return { version, url: latest.html_url, notes: latest.body ?? "", asset: pickAsset(latest, platform, arch) };
+  let best = null;
+  let bestVersion = "";
+  for (const r of Array.isArray(releases) ? releases : []) {
+    if (r?.draft || r?.prerelease || typeof r?.tag_name !== "string") continue;
+    const m = /^toolbox-v(\d+\.\d+\.\d+)$/.exec(r.tag_name);
+    if (!m) continue;
+    const version = m[1];
+    if (!best || newer(version, bestVersion)) {
+      best = r;
+      bestVersion = version;
+    }
+  }
+  if (!best || !newer(bestVersion, current)) return null;
+  return { version: bestVersion, url: best.html_url, notes: best.body ?? "", asset: pickAsset(best, platform, arch) };
 }
