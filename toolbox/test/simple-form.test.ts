@@ -156,3 +156,32 @@ test("new people start in Simple view; people with a graph stay in Graph view; t
   assert.equal(startMode("graph", false), "graph");
   assert.equal(startMode("bogus", false), "simple");
 });
+
+test("mutually exclusive fields only count those visible at the same time", () => {
+  const splitDef: FormNodeDef = {
+    kind: "job",
+    params: [
+      { key: "mode", label: "Split", kind: "select", options: [{ value: "every", label: "Every" }, { value: "count", label: "Count" }, { value: "at", label: "At" }, { value: "parts", label: "Parts" }] },
+      { key: "every", label: "Every", kind: "number", min: 1, max: 600, step: 1 },
+      { key: "count", label: "Count", kind: "number", min: 2, max: 20, step: 1 },
+      { key: "at", label: "At", kind: "text" },
+      { key: "parts", label: "Parts", kind: "text" },
+    ],
+    defaults: () => ({ mode: "every", every: 30, count: 2, at: "", parts: "" }),
+    visible: (k, p) => k === "mode" || k === p.mode,
+  };
+  const defs = (t: string) => (t === "media.split" ? splitDef : defOf(t));
+  const form: WorkflowForm = {
+    input: { node: 0, kind: "file" },
+    fields: [
+      { node: 1, param: "mode" },
+      { node: 1, param: "every" },
+      { node: 1, param: "count" },
+      { node: 1, param: "at" },
+      { node: 1, param: "parts" },
+    ],
+    action: "Split",
+    topic: "video",
+  };
+  assert.deepEqual(formProblems(form, ["input.file", "media.split", "output.save-file"], defs), []);
+});

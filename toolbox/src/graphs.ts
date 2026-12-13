@@ -179,6 +179,7 @@ export const WORKFLOWS: Workflow[] = [
         { node: 1, param: "every", label: "Clip length (1:30 or 90)" },
         { node: 1, param: "count", label: "Number of clips" },
         { node: 1, param: "at", label: "Cut at" },
+        { node: 1, param: "parts", label: "Parts (0:10-0:25, 1:00-1:30)" },
       ],
       action: "Split",
       topic: "video",

@@ -31,26 +31,38 @@ const ffmpegPath = findFfmpeg();
 const sipsPath = process.platform === "darwin" && existsSync("/usr/bin/sips") ? "/usr/bin/sips" : null;
 const ytdlpHome = () => path.join(app.getPath("userData"), "bin", exe("yt-dlp"));
 
-const YTDLP_ASSET = { darwin: "yt-dlp_macos", linux: "yt-dlp_linux", win32: "yt-dlp.exe" }[process.platform];
+const YTDLP_ASSET =
+  process.platform === "darwin" ? "yt-dlp_macos"
+  : process.platform === "win32" ? "yt-dlp.exe"
+  : process.platform === "linux" ? (process.arch === "arm64" ? "yt-dlp_linux_aarch64" : "yt-dlp_linux")
+  : undefined;
 
 /** Downloads the newest yt-dlp into Toolbox's folder, checked against the release's checksums. Returns whether it changed. */
-async function fetchYtdlp(own, onProgress, label) {
+async function fetchYtdlp(own, onProgress, label, signal) {
   if (!YTDLP_ASSET) throw new Error("yt-dlp isn't available for this system");
+  if (signal?.aborted) throw new Error("Cancelled");
   onProgress?.(-1, label);
   const base = "https://github.com/yt-dlp/yt-dlp/releases/latest/download/";
-  const [res, sums] = await Promise.all([net.fetch(base + YTDLP_ASSET), net.fetch(base + "SHA2-256SUMS")]);
+  const [res, sums] = await Promise.all([net.fetch(base + YTDLP_ASSET, { signal }), net.fetch(base + "SHA2-256SUMS", { signal })]);
   if (!res.ok) throw new Error(`Couldn't download yt-dlp (${res.status})`);
   if (!sums.ok) throw new Error(`Couldn't download yt-dlp's checksums (${sums.status})`);
   const bytes = Buffer.from(await res.arrayBuffer());
+  if (signal?.aborted) throw new Error("Cancelled");
   // The release lists "<sha256>  <file name>" per line; a download that doesn't match is thrown away.
   const want = (await sums.text()).split("\n").map((l) => l.trim().split(/\s+/)).find((p) => p[1] === YTDLP_ASSET)?.[0];
   const got = createHash("sha256").update(bytes).digest("hex");
   if (!want || want.toLowerCase() !== got) throw new Error("The downloaded yt-dlp didn't match its published checksum, so Toolbox didn't install it");
   const old = existsSync(own) ? createHash("sha256").update(await readFile(own)).digest("hex") : "";
   await mkdir(path.dirname(own), { recursive: true });
-  await writeFile(own + ".part", bytes);
-  await chmod(own + ".part", 0o755);
-  await rename(own + ".part", own);
+  const tmp = `${own}.${process.pid}.${Date.now()}.part`;
+  try {
+    await writeFile(tmp, bytes);
+    await chmod(tmp, 0o755);
+    await rename(tmp, own);
+  } catch (e) {
+    await rm(tmp, { force: true }).catch(() => undefined);
+    throw e;
+  }
   return old !== got;
 }
 
@@ -65,36 +77,76 @@ let ytdlpRetried = false;
  * an old yt-dlp gets 403s from YouTube.
  */
 let ytdlp = null;
-function getYtdlp(onProgress) {
-  ytdlp ??= (async () => {
-    const own = ytdlpHome();
-    if (existsSync(own)) {
-      if (Date.now() - (await stat(own)).mtimeMs > YTDLP_MAX_AGE) {
-        // Offline or GitHub down: the old copy still works for most sites.
-        await fetchYtdlp(own, onProgress, "Updating yt-dlp…").catch(() => undefined);
+let ytdlpAbort = null;
+const ytdlpWaiters = new Set();
+
+function getYtdlp(onProgress, id) {
+  if (id !== undefined && cancelled.has(id)) return Promise.reject(new Error("Cancelled"));
+  if (!ytdlp) {
+    const ac = (ytdlpAbort = new AbortController());
+    ytdlp = (async () => {
+      const own = ytdlpHome();
+      if (existsSync(own)) {
+        if (Date.now() - (await stat(own)).mtimeMs > YTDLP_MAX_AGE) {
+          // Offline or GitHub down: the old copy still works for most sites.
+          await fetchYtdlp(own, onProgress, "Updating yt-dlp…", ac.signal).catch(() => undefined);
+        }
+        if (ac.signal.aborted) throw new Error("Cancelled");
+        return own;
       }
-      return own;
-    }
-    try {
-      await fetchYtdlp(own, onProgress, "Downloading yt-dlp…");
-      return own;
-    } catch (e) {
-      const system = SYSTEM_DIRS.map((d) => path.join(d, "yt-dlp")).find((p) => existsSync(p));
-      if (system) return system;
+      try {
+        await fetchYtdlp(own, onProgress, "Downloading yt-dlp…", ac.signal);
+        return own;
+      } catch (e) {
+        if (ac.signal.aborted) throw new Error("Cancelled");
+        const system = SYSTEM_DIRS.map((d) => path.join(d, "yt-dlp")).find((p) => existsSync(p));
+        if (system) return system;
+        throw e;
+      }
+    })().catch((e) => {
+      ytdlp = null;
+      if (ytdlpAbort === ac) ytdlpAbort = null;
       throw e;
-    }
-  })().catch((e) => {
-    ytdlp = null;
-    throw e;
+    });
+  }
+  if (id === undefined) return ytdlp;
+  ytdlpWaiters.add(id);
+  return new Promise((resolve, reject) => {
+    const release = () => {
+      ytdlpWaiters.delete(id);
+      if (cancelHooks.get(id) === onCancel) cancelHooks.delete(id);
+    };
+    const onCancel = () => {
+      release();
+      if (ytdlpWaiters.size === 0) ytdlpAbort?.abort();
+      reject(new Error("Cancelled"));
+    };
+    cancelHooks.set(id, onCancel);
+    ytdlp.then(
+      (bin) => {
+        release();
+        resolve(bin);
+      },
+      (err) => {
+        release();
+        reject(err);
+      },
+    );
   });
-  return ytdlp;
 }
 
 /** After a failed download: fetches a newer yt-dlp, once per session. True when there is a new one to try. */
-async function updateYtdlpAfterFailure(onProgress) {
-  if (ytdlpRetried || (await getYtdlp()) !== ytdlpHome()) return false;
+async function updateYtdlpAfterFailure(onProgress, id) {
+  if (ytdlpRetried || stopped.has(id) || (await getYtdlp(undefined, id)) !== ytdlpHome()) return false;
   ytdlpRetried = true;
-  return fetchYtdlp(ytdlpHome(), onProgress, "Updating yt-dlp…").catch(() => false);
+  const ac = new AbortController();
+  const onCancel = () => ac.abort();
+  if (id !== undefined) cancelHooks.set(id, onCancel);
+  try {
+    return await fetchYtdlp(ytdlpHome(), onProgress, "Updating yt-dlp…", ac.signal).catch(() => false);
+  } finally {
+    if (id !== undefined && cancelHooks.get(id) === onCancel) cancelHooks.delete(id);
+  }
 }
 
 const clock = (h, m, s) => Number(h) * 3600 + Number(m) * 60 + Number(s);
@@ -141,10 +193,21 @@ function ffmpegCaps() {
 const jobs = new Map();
 /** stdin of jobs that take their input as a stream (raw video frames), once their process has started. */
 const streams = new Map();
+/** Jobs currently inside run(), so tool-cancel ignores unknown ids and cleans up every phase. */
+const activeCalls = new Set();
+/** Per-job cancel hooks for pre-spawn async work (such as downloading yt-dlp). */
+const cancelHooks = new Map();
 /** Jobs cancelled before their process started (while yt-dlp downloads, or files are written). */
 const cancelled = new Set();
 /** Jobs the user cancelled, so a killed yt-dlp isn't mistaken for one that needs updating. */
 const stopped = new Set();
+
+/** Kills every running native tool and aborts any in-flight yt-dlp download. */
+export function killAllTools() {
+  ytdlpAbort?.abort();
+  for (const hook of cancelHooks.values()) hook();
+  for (const p of jobs.values()) p.kill("SIGKILL");
+}
 
 /**
  * Runs `tool` with `args` in a fresh temp folder holding `files`, and returns
@@ -164,35 +227,35 @@ async function run(sender, id, tool, args, files, stdin = false, opts = {}) {
     stream.ready.catch(() => undefined);
     streams.set(id, stream);
   }
-  const report = (fraction, label) => {
-    if (!sender.isDestroyed()) sender.send("tool-progress", id, fraction, label);
-  };
-  let bin;
-  let env;
-  if (tool === "ffmpeg") bin = ffmpegPath;
-  else if (tool === "sips") bin = sipsPath;
-  else if (tool === "yt-dlp") {
-    bin = await getYtdlp(report);
-    if (ffmpegPath) args = ["--ffmpeg-location", ffmpegPath, ...args];
-    // YouTube's player challenges need a JavaScript runtime, or its video links answer 403.
-    // Toolbox's own Electron runs as Node for that, so nothing else has to be installed.
-    // A personal yt-dlp config (say -P ~/Downloads) would send files outside the job's folder.
-    args = ["--ignore-config", "--js-runtimes", `node:${process.execPath}`, ...args];
-    env = { ...process.env, ELECTRON_RUN_AS_NODE: "1" };
-  }
-  if (!bin) {
-    stream?.reject(new Error(`${tool} isn't available`));
-    throw new Error(`${tool} isn't available`);
-  }
-  const dir = await mkdtemp(path.join(os.tmpdir(), "toolbox-"));
+  activeCalls.add(id);
+  let dir;
   try {
+    const report = (fraction, label) => {
+      if (!sender.isDestroyed()) sender.send("tool-progress", id, fraction, label);
+    };
+    let bin;
+    let env;
+    if (tool === "ffmpeg") bin = ffmpegPath;
+    else if (tool === "sips") bin = sipsPath;
+    else if (tool === "yt-dlp") {
+      bin = await getYtdlp(report, id);
+      if (ffmpegPath) args = ["--ffmpeg-location", ffmpegPath, ...args];
+      // YouTube's player challenges need a JavaScript runtime, or its video links answer 403.
+      // Toolbox's own Electron runs as Node for that, so nothing else has to be installed.
+      // A personal yt-dlp config (say -P ~/Downloads) would send files outside the job's folder.
+      args = ["--ignore-config", "--js-runtimes", `node:${process.execPath}`, ...args];
+      env = { ...process.env, ELECTRON_RUN_AS_NODE: "1" };
+    }
+    if (!bin) throw new Error(`${tool} isn't available`);
+    if (cancelled.has(id)) throw new Error("Cancelled");
+    dir = await mkdtemp(path.join(os.tmpdir(), "toolbox-"));
     for (const [name, file] of Object.entries(files ?? {})) {
       const to = path.join(dir, path.basename(name));
       // A file already on disk is linked in rather than sent over as bytes (a long video would be copied several times).
       // Windows only lets administrators (or Developer Mode) make symlinks, so there a hard link comes next:
       // it needs no rights on the same drive. Only a file on another drive is copied.
       if (file && typeof file === "object" && "path" in file) {
-        if (!mayRead(file.path)) throw new Error(`Toolbox wasn't given ${path.basename(String(file.path))}: drop it in again`);
+        if (!(await mayRead(file.path))) throw new Error(`Toolbox wasn't given ${path.basename(String(file.path))}: drop it in again`);
         const st = await stat(file.path).catch(() => null);
         if (!st?.isFile()) throw new Error(`Can't read ${path.basename(String(file.path))}`);
         await symlink(file.path, to)
@@ -229,18 +292,22 @@ async function run(sender, id, tool, args, files, stdin = false, opts = {}) {
     for (const name of await readdir(dir)) {
       // yt-dlp leaves .part and .ytdl files behind when stopped; only finished files come back.
       if (before.has(name) || /\.(part|ytdl|temp)$/.test(name)) continue;
-      if (!keep) out[name] = await readFile(path.join(dir, name));
-      else if (code === 0) out[name] = await scratch.adopt(path.join(dir, name), name);
+      const p = path.join(dir, name);
+      if (!(await stat(p).then((s) => s.isFile(), () => false))) continue;
+      if (!keep) out[name] = await readFile(p);
+      else if (code === 0) out[name] = await scratch.adopt(p, name);
     }
     return { code, files: out, log };
   } catch (e) {
     stream?.reject(e);
     throw e;
   } finally {
+    activeCalls.delete(id);
+    cancelHooks.delete(id);
     jobs.delete(id);
     streams.delete(id);
     cancelled.delete(id);
-    await rm(dir, { recursive: true, force: true });
+    if (dir) await rm(dir, { recursive: true, force: true });
   }
 }
 
@@ -257,7 +324,7 @@ async function runTool(sender, id, tool, args, files, opts) {
     const r = await run(sender, id, tool, args, files, false, opts);
     if (tool !== "yt-dlp" || r.code === 0 || stopped.has(id)) return r;
     const report = (fraction, label) => !sender.isDestroyed() && sender.send("tool-progress", id, fraction, label);
-    return (await updateYtdlpAfterFailure(report)) && !stopped.has(id) ? await run(sender, id, tool, args, files, false, opts) : r;
+    return (await updateYtdlpAfterFailure(report, id)) && !stopped.has(id) ? await run(sender, id, tool, args, files, false, opts) : r;
   } finally {
     stopped.delete(id);
   }
@@ -281,13 +348,12 @@ export function registerTools(isAllowed, scratchFolder) {
     stdin?.end();
   });
   ipcMain.handle("tool-cancel", (_e, id) => {
+    if (!activeCalls.has(id) && !jobs.has(id) && !streams.has(id)) return;
     stopped.add(id);
-    const p = jobs.get(id);
-    if (p) p.kill("SIGKILL");
-    else cancelled.add(id);
+    cancelled.add(id);
+    cancelHooks.get(id)?.();
+    jobs.get(id)?.kill("SIGKILL");
   });
   // Don't leave ffmpeg or yt-dlp running after the app quits.
-  app.on("will-quit", () => {
-    for (const p of jobs.values()) p.kill("SIGKILL");
-  });
+  app.on("will-quit", killAllTools);
 }

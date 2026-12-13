@@ -45,7 +45,28 @@ export interface FormNodeDef {
   kind: "frame" | "job";
   params: ParamDef[];
   defaults(): Params;
+  visible?(key: string, params: Params): boolean;
   saves?: boolean;
+}
+
+/** Max number of `fields` on one node that can appear at the same time, using `def.visible` when present. */
+function maxVisibleOnNode(def: FormNodeDef | undefined, params: string[]): number {
+  if (!def?.visible) return params.length;
+  const shown = new Set(params);
+  const toggles = def.params.filter((d) => shown.has(d.key) && (d.kind === "select" || d.kind === "toggle"));
+  let states: Params[] = [def.defaults()];
+  for (const t of toggles) {
+    const vals: unknown[] = t.kind === "toggle" ? [false, true] : t.kind === "select" ? t.options.map((o) => o.value) : [];
+    if (!vals.length || states.length * vals.length > 64) break;
+    states = states.flatMap((s) => vals.map((v) => ({ ...s, [t.key]: v })));
+  }
+  let best = 0;
+  for (const s of states) {
+    let n = 0;
+    for (const k of params) if (def.visible(k, s)) n++;
+    if (n > best) best = n;
+  }
+  return best;
 }
 
 /** One sentence per thing in `form` that doesn't fit the workflow's chain of node types. Empty when it all fits. */
@@ -67,7 +88,11 @@ export function formProblems(form: WorkflowForm, types: string[], defOf: (type: 
   if (input && param && !(param in input.defaults())) problems.push(`The ${form.input.kind} input needs ${types[form.input.node]} to have ${param}.`);
   if (form.input.kind === "camera" && input && types[form.input.node] !== "input.webcam") problems.push("The camera input must be a Webcam node.");
 
-  if (form.fields.length > MAX_FIELDS) problems.push(`${form.fields.length} fields; a form shows at most ${MAX_FIELDS}.`);
+  const byNode = new Map<number, string[]>();
+  for (const f of form.fields) byNode.set(f.node, [...(byNode.get(f.node) ?? []), f.param]);
+  let maxVisible = 0;
+  for (const [node, list] of byNode) maxVisible += maxVisibleOnNode(Number.isInteger(node) && node >= 0 && node < types.length ? defOf(types[node]) : undefined, list);
+  if (maxVisible > MAX_FIELDS) problems.push(`${maxVisible} fields; a form shows at most ${MAX_FIELDS}.`);
   const seen = new Set<string>();
   for (const f of form.fields) {
     const def = nodeAt(f.node, `The field ${f.param}`);

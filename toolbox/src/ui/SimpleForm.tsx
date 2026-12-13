@@ -153,7 +153,8 @@ export function SimpleForm({ s, message, onOpenAsGraph }: { s: Simple; message: 
     const def = n && REGISTRY.get(n.data.type);
     const pd = def?.params.find((d) => d.key === f.param);
     if (!n || !def || !pd) return null;
-    if (!(def.visible?.(f.param, n.data.params) ?? true)) return null;
+    const visParams = f.node === form.input.node && form.input.kind === "link" ? { ...n.data.params, url: s.link.trim() } : n.data.params;
+    if (!(def.visible?.(f.param, visParams) ?? true)) return null;
     const set = (v: unknown) => s.setField(f.node, f.param, v);
     const label = f.label ?? pd.label;
     if (pd.kind === "custom") return LOOK_PARAMS.has(`${def.type}:${f.param}`) ? <LookField key={`${f.node}.${f.param}`} label={label} value={n.data.params[f.param]} set={set} /> : null;

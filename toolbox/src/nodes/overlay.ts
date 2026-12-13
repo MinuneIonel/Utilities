@@ -35,7 +35,7 @@ export const overlay: NodeDef = {
   ],
   outputs: [{ key: "image", label: "Image", type: "image" }],
   params: [
-    { key: "text", label: "Text", kind: "text" },
+    { key: "text", label: "Text", kind: "text", multiline: true },
     { key: "position", label: "Position", kind: "select", options: POSITIONS.map(([value, label]) => ({ value, label })) },
     { key: "size", label: "Text size %", kind: "number", min: 1, max: 30, step: 0.5 },
     {

@@ -25,8 +25,9 @@ export function createRecent(file, cap = 10) {
     try {
       mkdirSync(path.dirname(file), { recursive: true });
       // Written next to it, then renamed, so a crash never leaves half a file.
-      writeFileSync(`${file}.part`, JSON.stringify(list));
-      renameSync(`${file}.part`, file);
+      const part = `${file}.${process.pid}.part`;
+      writeFileSync(part, JSON.stringify(list));
+      renameSync(part, file);
     } catch {
       // Not being able to remember isn't worth stopping for.
     }

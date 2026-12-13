@@ -37,6 +37,7 @@ interface RenderDeps {
 export function useRender({ flow, client, webcams, graphRef, shapes, nodes, runtime, setNodes, setEdges, setRuntimeOf, flash, withoutHistory, docs, outputsStore = OUTPUTS_STORE }: RenderDeps) {
   const { activeId, patchDoc } = docs;
   const [rendering, setRendering] = useState(false);
+  const renderingRef = useRef(false);
   /** The tab whose Render is running. */
   const [renderingIn, setRenderingIn] = useState<string>();
   const [recording, setRecording] = useState(false);
@@ -68,20 +69,20 @@ export function useRender({ flow, client, webcams, graphRef, shapes, nodes, runt
    */
   const render = useCallback(
     async (only?: string, { save = true } = {}) => {
-      if (rendering) return;
+      if (renderingRef.current) return;
       let full = graphRef.current;
       // Nothing to save to: save the selected node's output, if a Save node can take it.
       if (save && !only && !full.nodes.some((n) => REGISTRY.get(n.type)?.saves)) {
         const sel = flow.getNodes().find((n) => n.selected);
         const def = sel && REGISTRY.get(sel.data.type);
-        const save = REGISTRY.get("output.save-file")!;
+        const saveNodeDef = REGISTRY.get("output.save-file")!;
         const out = def?.outputs.find((o) => {
           const s = shapes.get(`${sel!.id}:${o.key}`);
-          return s && canConnect(s, save, save.inputs[0], CONVERTERS).ok;
+          return s && canConnect(s, saveNodeDef, saveNodeDef.inputs[0], CONVERTERS).ok;
         });
         if (!sel || !out) return flash("Add a Save node (or select the node whose result you want) to write files.");
-        const n = newNode(save.type, { x: sel.position.x + 300, y: sel.position.y });
-        const edge = { id: newId("e"), source: sel.id, sourceHandle: out.key, target: n.id, targetHandle: save.inputs[0].key };
+        const n = newNode(saveNodeDef.type, { x: sel.position.x + 300, y: sel.position.y });
+        const edge = { id: newId("e"), source: sel.id, sourceHandle: out.key, target: n.id, targetHandle: saveNodeDef.inputs[0].key };
         setNodes((ns) => [...ns, { id: n.id, type: "tool", position: n.position, data: { type: n.type, params: n.params } }]);
         setEdges((es) => [...es, edge]);
         full = { ...full, nodes: [...full.nodes, n], edges: [...full.edges, edge] };
@@ -90,95 +91,116 @@ export function useRender({ flow, client, webcams, graphRef, shapes, nodes, runt
       const g = only ? upstreamOf(full, only) : full;
       // The Render belongs to this tab, even if another is showing by the time it's done.
       const scope = activeId;
+      renderingRef.current = true;
       setRendering(true);
       setRenderingIn(scope);
-      // A webcam records from now until Stop.
-      const live = g.nodes.some((n) => n.type === "input.webcam") && g.edges.some((e) => g.nodes.find((n) => n.id === e.source)?.type === "input.webcam");
-      if (live) {
-        webcams.startRecording();
-        flash("Recording. Press Stop to finish.");
-      }
-      setRecording(live);
-      const result = await client.render(g, scope);
-      webcams.stopRecording();
-      setRecording(false);
-      setRendering(false);
-      setRenderingIn(undefined);
-      if (result.error) flash(result.error);
-      if (!save) {
-        if (!result.error) flash(`Rendered. Press ${hasSaveRef.current ? "Render & save" : "Render"} to write files.`);
-        return;
-      }
-      let unchanged = 0;
-      let saved = 0;
-      let kept = 0;
-      const byNode = new Map<string, typeof result.files>();
-      for (const f of result.files) byNode.set(f.nodeId, [...(byNode.get(f.nodeId) ?? []), f]);
-      for (const [nodeId, files] of byNode) {
-        const key = files[0].key;
-        const mine = `${scope}:${nodeId}`;
-        if (nodeId !== only && key && savedKeys.current.get(mine) === key) {
-          unchanged += files.length;
-          continue;
+      try {
+        // A webcam records from now until Stop.
+        const live = g.nodes.some((n) => n.type === "input.webcam") && g.edges.some((e) => g.nodes.find((n) => n.id === e.source)?.type === "input.webcam");
+        if (live) {
+          webcams.startRecording();
+          flash("Recording. Press Stop to finish.");
         }
-        const node = g.nodes.find((n) => n.id === nodeId);
-        let folder = node?.params.folder ? String(node.params.folder) : undefined;
-        // A batch goes into one folder, asked for once, rather than a save dialog per file.
-        if (!folder && files.length > 1 && bridge) {
-          folder = (await bridge.chooseFolder()) ?? undefined;
-          if (!folder) continue;
+        setRecording(live);
+        const result = await client.render(g, scope);
+        webcams.stopRecording();
+        setRecording(false);
+        if (result.error) flash(result.error);
+        if (!save) {
+          if (!result.error) flash(`Rendered. Press ${hasSaveRef.current ? "Render & save" : "Render"} to write files.`);
+          return;
         }
-        // The files this Save node wrote before are the only ones it may replace.
-        const own = [...(written.current.get(mine) ?? []), ...(Array.isArray(node?.params.lastSaved) ? (node.params.lastSaved as string[]) : [])];
-        const opts = { exists: (node?.params.exists as ExistsPolicy | undefined) ?? "replace-own", own };
-        let last = "";
-        let keptHere = 0;
-        const paths: string[] = [];
-        for (const f of files) {
-          // An image from a sub-folder of a Folder of files goes into the same sub-folder of the Save folder.
-          const { sub, base } = splitSub(f.name);
-          const r = await saveFile(base, f.mime, f.data, folder, sub && folder ? { ...opts, sub } : opts);
-          if (!r) continue;
-          last = r.path;
-          if (r.kept) {
-            kept++;
-            keptHere++;
+        let unchanged = 0;
+        let saved = 0;
+        let kept = 0;
+        let saveError = "";
+        const byNode = new Map<string, typeof result.files>();
+        for (const f of result.files) byNode.set(f.nodeId, [...(byNode.get(f.nodeId) ?? []), f]);
+        for (const [nodeId, files] of byNode) {
+          const node = g.nodes.find((n) => n.id === nodeId);
+          const exists = (node?.params.exists as ExistsPolicy | undefined) ?? "replace-own";
+          const key = files[0].key ? `${files[0].key}:${exists}` : "";
+          const mine = `${scope}:${nodeId}`;
+          if (nodeId !== only && key && savedKeys.current.get(mine) === key) {
+            unchanged += files.length;
             continue;
           }
-          saved++;
-          paths.push(r.path);
-          setOutputs((o) => [{ id: newId("o"), name: r.path.split(/[\\/]/).pop() ?? f.name, bytes: f.size, savedTo: r.path }, ...o].slice(0, 30));
+          let folder = node?.params.folder ? String(node.params.folder) : undefined;
+          // A batch goes into one folder, asked for once, rather than a save dialog per file.
+          if (!folder && files.length > 1 && bridge) {
+            try {
+              folder = (await bridge.chooseFolder()) ?? undefined;
+            } catch (e) {
+              saveError ||= (e as Error).message.replace(/^Error invoking remote method '[^']+': (Error: )?/, "");
+              continue;
+            }
+            if (!folder) continue;
+          }
+          // The files this Save node wrote before are the only ones it may replace.
+          const own = [...(written.current.get(mine) ?? []), ...(Array.isArray(node?.params.lastSaved) ? (node.params.lastSaved as string[]) : [])];
+          const opts = { exists, own };
+          let last = "";
+          let keptHere = 0;
+          const paths: string[] = [];
+          for (const f of files) {
+            // An image from a sub-folder of a Folder of files goes into the same sub-folder of the Save folder.
+            const { sub, base } = splitSub(f.name);
+            let r;
+            try {
+              r = await saveFile(base, f.mime, f.data, folder, sub && folder ? { ...opts, sub } : opts);
+            } catch (e) {
+              saveError ||= (e as Error).message.replace(/^Error invoking remote method '[^']+': (Error: )?/, "");
+              continue;
+            }
+            if (!r) continue;
+            last = r.path;
+            if (r.kept) {
+              kept++;
+              keptHere++;
+              continue;
+            }
+            saved++;
+            paths.push(r.path);
+            setOutputs((o) => [{ id: newId("o"), name: r.path.split(/[\\/]/).pop() ?? f.name, bytes: f.size, savedTo: r.path }, ...o].slice(0, 30));
+          }
+          if (!last) continue;
+          if (key) savedKeys.current.set(mine, key);
+          if (paths.length && folder) {
+            written.current.set(mine, paths);
+            rememberSaved(scope, nodeId, paths);
+          }
+          // The Save folder's name (a file may have gone into a sub-folder of it).
+          const dir = (folder ? folder.replace(/[\\/]+$/, "").split(/[\\/]/).pop() : last.split(/[\\/]/).slice(-2, -1)[0]) || "the folder";
+          const savedTo =
+            keptHere === files.length ? (files.length > 1 ? `Kept the ${files.length} files already in ${dir}` : `Kept ${last.split(/[\\/]/).pop()}, already there`)
+            : files.length > 1 ? `${files.length - keptHere} files in ${dir}${keptHere ? `, kept ${keptHere}` : ""}`
+            : last;
+          setRuntimeOf(scope)((prev) => ({ ...prev, [nodeId]: { ...prev[nodeId], savedTo } }));
         }
-        if (!last) continue;
-        if (key) savedKeys.current.set(mine, key);
-        if (paths.length && folder) {
-          written.current.set(mine, paths);
-          rememberSaved(scope, nodeId, paths);
+        // Folder nodes with "Only new files" leave out what this Render saved (or found already saved) next time.
+        // (After Cancel too: the files finished before it were saved; the worker leaves out the rest.)
+        if (saved + kept > 0 && result.folders?.length) {
+          for (const f of result.folders) await client.markDone(scope, f.nodeId, f.done).catch(() => undefined);
+          client.preview(graphRef.current);
         }
-        // The Save folder's name (a file may have gone into a sub-folder of it).
-        const dir = (folder ? folder.replace(/[\\/]+$/, "").split(/[\\/]/).pop() : last.split(/[\\/]/).slice(-2, -1)[0]) || "the folder";
-        const savedTo =
-          keptHere === files.length ? (files.length > 1 ? `Kept the ${files.length} files already in ${dir}` : `Kept ${last.split(/[\\/]/).pop()}, already there`)
-          : files.length > 1 ? `${files.length - keptHere} files in ${dir}${keptHere ? `, kept ${keptHere}` : ""}`
-          : last;
-        setRuntimeOf(scope)((prev) => ({ ...prev, [nodeId]: { ...prev[nodeId], savedTo } }));
-      }
-      // Folder nodes with "Only new files" leave out what this Render saved (or found already saved) next time.
-      // (After Cancel too: the files finished before it were saved; the worker leaves out the rest.)
-      if (saved + kept > 0 && result.folders?.length) {
-        for (const f of result.folders) await client.markDone(scope, f.nodeId, f.done).catch(() => undefined);
-        client.preview(graphRef.current);
-      }
-      const count = (n: number) => `${n} file${n === 1 ? "" : "s"}`;
-      // Cancelled part way through a batch: what was finished before it is saved all the same.
-      if (result.error) return void (saved && flash(`${result.error}. The ${count(saved)} finished before it ${saved === 1 ? "is" : "are"} saved.`));
-      if (unchanged && !saved && !kept) flash("Nothing changed since the last save. Press Save on a Save node to write it again.");
-      else if (unchanged || kept) {
-        const rest = [kept && `kept ${count(kept)} that ${kept === 1 ? "was" : "were"} already there`, unchanged && `${unchanged} unchanged since the last save`].filter(Boolean).join(", ");
-        flash(saved ? `Saved ${count(saved)}; ${rest}.` : `Nothing saved: ${rest}.`);
+        const count = (n: number) => `${n} file${n === 1 ? "" : "s"}`;
+        // Cancelled part way through a batch: what was finished before it is saved all the same.
+        if (result.error) return void (saved && flash(`${result.error}. The ${count(saved)} finished before it ${saved === 1 ? "is" : "are"} saved.`));
+        if (saveError) return void flash(saved ? `Saved ${count(saved)}, but couldn't save everything: ${saveError}` : `Couldn't save: ${saveError}`);
+        if (unchanged && !saved && !kept) flash("Nothing changed since the last save. Press Save on a Save node to write it again.");
+        else if (unchanged || kept) {
+          const rest = [kept && `kept ${count(kept)} that ${kept === 1 ? "was" : "were"} already there`, unchanged && `${unchanged} unchanged since the last save`].filter(Boolean).join(", ");
+          flash(saved ? `Saved ${count(saved)}; ${rest}.` : `Nothing saved: ${rest}.`);
+        }
+      } finally {
+        webcams.stopRecording();
+        setRecording(false);
+        setRendering(false);
+        setRenderingIn(undefined);
+        renderingRef.current = false;
       }
     },
-    [activeId, client, flash, flow, graphRef, rememberSaved, rendering, setEdges, setNodes, setRuntimeOf, shapes, webcams],
+    [activeId, client, flash, flow, graphRef, rememberSaved, setEdges, setNodes, setRuntimeOf, shapes, webcams],
   );
   const saveNode = useCallback((id: string) => void render(id), [render]);
   const runNode = useCallback((id: string) => void render(id, { save: false }), [render]);

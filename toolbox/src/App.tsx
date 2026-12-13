@@ -67,7 +67,7 @@ export function App() {
   // The open graphs (tabs); the one on screen is `nodes` and `edges`.
   const docs = useDocuments(flow, flash);
   const { nodes, edges, setNodes, setEdges, onNodesChange, onEdgesChange, activeId, openIds } = docs;
-  const { runtime, setRuntimeOf, client, graph, graphRef, shapes, webcams, runKey } = useRuntime(nodes, edges, flash, activeId, openIds);
+  const { runtime, setRuntimeOf, client, graph, graphRef, shapes, webcams, runKey } = useRuntime(nodes, edges, flash, activeId, openIds, mode === "graph");
   // A folder node's "Only new files" record follows the graph's file once it has one.
   client.doneKeyOf = (s, n) => doneKey(docs.tabs.find((t) => t.id === s)?.path ?? s, n);
   const forgetDone = (id: string) => void client.forgetDone(activeId, id).then(() => client.preview(graphRef.current));

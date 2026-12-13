@@ -96,8 +96,10 @@ export function useTimeline(d: TimelineDeps) {
         thumbs[m.index]?.close();
         thumbs[m.index] = m.bitmap;
         next = { ...s, thumbs };
-      } else if (m.type === "strip-wave") next = { ...s, wave: m.bitmap };
-      else {
+      } else if (m.type === "strip-wave") {
+        s.wave?.close();
+        next = { ...s, wave: m.bitmap };
+      } else {
         next = { ...s, done: true, error: m.error };
         if (!m.error) {
           cache.current.set(next.key, next);
@@ -117,6 +119,21 @@ export function useTimeline(d: TimelineDeps) {
       client.onStrip = undefined;
     };
   }, [client]);
+
+  useEffect(() => {
+    const map = cache.current;
+    const cur = current;
+    return () => {
+      const seen = new Set<Strip>();
+      for (const s of map.values()) {
+        seen.add(s);
+        closeStrip(s);
+      }
+      map.clear();
+      if (cur.current.strip && !seen.has(cur.current.strip)) closeStrip(cur.current.strip);
+      cur.current = { reqId: 0 };
+    };
+  }, []);
 
   // A strip that failed (the file wasn't there yet) is asked for again once its source has a result.
   const status = found ? d.runtime[found.ts.source.id]?.status : undefined;

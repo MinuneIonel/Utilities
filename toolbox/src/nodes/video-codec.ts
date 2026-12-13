@@ -201,7 +201,7 @@ function readableCopy(source: MediaFile, ctx: RunContext): Promise<MediaFile> {
         // VideoToolbox decodes ProRes and the like in hardware; H.264 encodes faster in software (libx264) on Apple Silicon.
         ["-hide_banner", "-y", ...(tools.hwaccels.has("videotoolbox") ? ["-hwaccel", "videotoolbox"] : []), "-i", inName, "-map", "0:v:0", "-map", "0:a:0?", "-c:v", "libx264", "-preset", "veryfast", "-crf", "17", "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart", "out.mp4"],
         { [inName]: await toolFile(source) },
-        { onProgress: (f) => ctx.progress?.(f, "Converting with ffmpeg"), keep: true },
+        { onProgress: (f) => ctx.progress?.(f, "Converting with ffmpeg"), signal: ctx.signal, keep: true },
       );
       const out = r.files["out.mp4"];
       if (r.code !== 0 || !out) throw new Error(`ffmpeg couldn't read this video: ${lastError(r.log)}`);
@@ -318,7 +318,8 @@ async function* paced(frames: AsyncIterable<FrameItem>, fps: number): AsyncGener
     const t = f.timestamp - first;
     if (fps > 0) {
       if (t + 1e-6 < next) continue;
-      next = (next === -Infinity ? 0 : next) + 1 / fps;
+      // Avoid bursting frames after a timestamp stall/gap.
+      next = next === -Infinity ? 1 / fps : Math.max(next + 1 / fps, t + 1 / fps);
       yield { ...f, timestamp: t, duration: 1 / fps };
     } else yield { ...f, timestamp: t };
   }
@@ -553,31 +554,40 @@ async function nativeFromFrames(tools: NativeTools, v: VideoValue, e: Encoder, j
   let pending: Promise<void> = Promise.resolve();
   let stopped = false;
   let n = 0;
-  for await (const f of paced(v.frames(ctx.signal), rate)) {
-    if (ctx.signal?.aborted) throw new Error("Cancelled");
-    const img = frameImage(f.value);
-    if (!stream || !size) {
-      size = { w: Math.max(2, img.width - (img.width % 2)), h: Math.max(2, img.height - (img.height % 2)) };
-      stream = tools.open("ffmpeg", rawEncodeArgs({ width: size.w, height: size.h, fps: rate }, e, job.codec, job.container, job.level, job.prores, audioName, out, v.range), files, { signal: ctx.signal, keep: true });
-      stream.done.catch(() => undefined);
+  let ended = false;
+  try {
+    for await (const f of paced(v.frames(ctx.signal), rate)) {
+      if (ctx.signal?.aborted) throw new Error("Cancelled");
+      const img = frameImage(f.value);
+      if (!stream || !size) {
+        size = { w: Math.max(2, img.width - (img.width % 2)), h: Math.max(2, img.height - (img.height % 2)) };
+        stream = tools.open("ffmpeg", rawEncodeArgs({ width: size.w, height: size.h, fps: rate }, e, job.codec, job.container, job.level, job.prores, audioName, out, v.range), files, { signal: ctx.signal, keep: true });
+        stream.done.catch(() => undefined);
+      }
+      // ProRes 4444 keeps alpha; the rest drop it, so transparent pixels go black instead of showing what's under them.
+      const even = evenFrame(img, size.w, size.h);
+      const data = job.codec === "prores" && job.prores === "4444" ? even : flattenOnBlack(even);
+      try {
+        await pending;
+      } catch {
+        stopped = true; // ffmpeg quit; its log says why
+        break;
+      }
+      pending = stream.write(new Uint8Array(data.buffer, data.byteOffset, data.byteLength));
+      n++;
+      if (v.duration > 0) ctx.progress?.(Math.min(0.99, f.timestamp / v.duration), `${e.name}, frame ${n}`);
+      else ctx.progress?.(-1, `Recording ${f.timestamp.toFixed(1)} s`);
     }
-    // ProRes 4444 keeps alpha; the rest drop it, so transparent pixels go black instead of showing what's under them.
-    const even = evenFrame(img, size.w, size.h);
-    const data = job.codec === "prores" && job.prores === "4444" ? even : flattenOnBlack(even);
-    try {
-      await pending;
-    } catch {
-      stopped = true; // ffmpeg quit; its log says why
-      break;
+    if (!stream) throw new Error("The video has no frames");
+    if (!stopped) await pending.catch(() => undefined);
+    ended = true;
+    stream.end();
+  } finally {
+    if (stream && !ended) {
+      await pending.catch(() => undefined);
+      stream.end();
     }
-    pending = stream.write(new Uint8Array(data.buffer, data.byteOffset, data.byteLength));
-    n++;
-    if (v.duration > 0) ctx.progress?.(Math.min(0.99, f.timestamp / v.duration), `${e.name}, frame ${n}`);
-    else ctx.progress?.(-1, `Recording ${f.timestamp.toFixed(1)} s`);
   }
-  if (!stream) throw new Error("The video has no frames");
-  if (!stopped) await pending.catch(() => undefined);
-  stream.end();
   const r = await stream.done;
   const video = keptFile(r, out);
   if (ctx.signal?.aborted) {
@@ -685,7 +695,7 @@ export async function encodeVideo(v: VideoValue, params: Params, ctx: RunContext
     picked === "hevc" &&
     !!tools?.ffmpeg &&
     encodersFor("hevc", tools.encoders).length > 0 &&
-    !(await getFirstEncodableVideoCodec(["hevc"], { width: v.width - (v.width % 2), height: v.height - (v.height % 2) }));
+    !(await getFirstEncodableVideoCodec(["hevc"], { width: Math.max(2, v.width - (v.width % 2)), height: Math.max(2, v.height - (v.height % 2)) }));
   if (picked === "prores" || nativeHevc) {
     if (picked === "prores") {
       if (container !== "mov" && container !== "mkv") throw new Error("ProRes goes in a MOV (or MKV) file. Pick MOV as the format.");
