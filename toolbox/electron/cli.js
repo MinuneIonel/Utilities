@@ -64,7 +64,11 @@ export function parseRunArgs(argv, cwd = process.cwd(), home = "") {
         // The setting is after the last dot, so a title may have dots in it.
         const dot = eq < 0 ? -1 : value.lastIndexOf(".", eq);
         if (eq < 0 || dot <= 0 || dot === eq - 1) return { error: `--set ${value}: write it as <node>.<setting>=<value>, e.g. Dither.size=4` };
-        run.sets.push({ node: value.slice(0, dot), param: value.slice(dot + 1, eq), value: parseValue(value.slice(eq + 1)) });
+        const param = value.slice(dot + 1, eq);
+        let parsed = parseValue(value.slice(eq + 1));
+        if ((param === "path" || param === "folder") && typeof parsed === "string" && parsed) parsed = resolvePath(parsed, cwd, home);
+        else if (param === "paths" && Array.isArray(parsed)) parsed = parsed.map((v) => (typeof v === "string" && v ? resolvePath(v, cwd, home) : v));
+        run.sets.push({ node: value.slice(0, dot), param, value: parsed });
       } else {
         const eq = value.indexOf("=");
         if (eq <= 0 || eq === value.length - 1) return { error: `--input ${value}: write it as <node>=<file>, e.g. "Image file=photo.png"` };
@@ -195,8 +199,9 @@ export function createRunSaves(file, cap = 200) {
       if (!file) return;
       try {
         mkdirSync(path.dirname(file), { recursive: true });
-        writeFileSync(`${file}.part`, JSON.stringify(all));
-        renameSync(`${file}.part`, file);
+        const part = `${file}.${process.pid}.part`;
+        writeFileSync(part, JSON.stringify(all));
+        renameSync(part, file);
       } catch {
         // Not being able to remember isn't worth stopping for.
       }

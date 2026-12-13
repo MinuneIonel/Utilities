@@ -235,7 +235,7 @@ async function mapNode(
         const steps = await Promise.all(its.map((it) => it.next()));
         if (steps.some((s) => s.done)) return;
         const items = steps.map((s) => s.value as FrameItem);
-        yield { res: await runOn(items.map((f) => f.value), frameCtx), item: items[0] };
+        yield { res: await runOn(items.map((f) => f.value), { ...frameCtx, signal }), item: items[0] };
       }
     } finally {
       await Promise.all(its.map((it) => it.return?.()));
@@ -653,100 +653,103 @@ export async function evaluateEach(graph: Graph, opts: EvaluateOptions): Promise
     // What the runs made stays on disk until the batch is in lastRender, whatever the cache drops meanwhile.
     const held: Set<string>[] = [];
     let cancelledHere = false;
-    // The folder's result may come from the cache, marked by an earlier Render.
-    for (const item of each.items) item.failed = false;
-    for (let i = 0; i < each.items.length; i++) {
-      if (stop()) {
-        cancelledHere = true;
-        break;
-      }
-      const item = each.items[i];
-      const fileOf = `File ${i + 1} of ${each.items.length}`;
-      onProgress?.(src.id, i / each.items.length, fileOf);
-      let value: Value;
-      try {
-        value = await item.load();
-      } catch (e) {
-        item.failed = true;
-        failures.push({ item: i, error: plainError(e) });
-        continue;
-      }
-      const given = new Map(results);
-      // Keyed by the file alone, so files that were there last time come from the cache when one is added.
-      given.set(src.id, { status: "ok", outputs: { [port]: value }, key: hash(`${src.type}#${item.id}`), renderKey: head.renderKey });
-      const r = await evaluateOnce(sub, {
-        ...opts,
-        ctx: { ...ctx, item: { name: item.name, index: i } },
-        given,
-        salt: item.id,
-        // A Save node's files go once, together, at the end; the other cards follow along.
-        onNode: (id, res) => !saves.has(id) && onNode?.(id, res),
-        // Each card says which file it's on, as well as how far into it.
-        onProgress: onProgress && ((id, fraction, label) => onProgress(id, fraction, label ? `${fileOf} · ${label}` : fileOf)),
-      });
-      for (const n of mine) {
-        const res = r.get(n.id);
-        if (!res) continue;
-        runs.get(n.id)!.push({ item: i, r: res });
-        const paths = pathsOf(res.outputs);
-        cache.refs.retain(paths);
-        held.push(paths);
-        if (res.status === "error") {
-          if (res.error === "Cancelled") cancelledHere = true;
-          else failures.push({ item: i, node: n.id, error: res.error ?? "Failed" });
+    try {
+      // The folder's result may come from the cache, marked by an earlier Render.
+      for (const item of each.items) item.failed = false;
+      for (let i = 0; i < each.items.length; i++) {
+        if (stop()) {
+          cancelledHere = true;
+          break;
+        }
+        const item = each.items[i];
+        const fileOf = `File ${i + 1} of ${each.items.length}`;
+        onProgress?.(src.id, i / each.items.length, fileOf);
+        let value: Value;
+        try {
+          value = await item.load();
+        } catch (e) {
           item.failed = true;
+          failures.push({ item: i, error: plainError(e) });
+          continue;
+        }
+        const given = new Map(results);
+        // Keyed by the file alone, so files that were there last time come from the cache when one is added.
+        given.set(src.id, { status: "ok", outputs: { [port]: value }, key: hash(`${src.type}#${item.id}`), renderKey: head.renderKey });
+        const r = await evaluateOnce(sub, {
+          ...opts,
+          ctx: { ...ctx, item: { name: item.name, index: i } },
+          given,
+          salt: item.id,
+          // A Save node's files go once, together, at the end; the other cards follow along.
+          onNode: (id, res) => !saves.has(id) && onNode?.(id, res),
+          // Each card says which file it's on, as well as how far into it.
+          onProgress: onProgress && ((id, fraction, label) => onProgress(id, fraction, label ? `${fileOf} · ${label}` : fileOf)),
+        });
+        for (const n of mine) {
+          const res = r.get(n.id);
+          if (!res) continue;
+          runs.get(n.id)!.push({ item: i, r: res });
+          const paths = pathsOf(res.outputs);
+          cache.refs.retain(paths);
+          held.push(paths);
+          if (res.status === "error") {
+            if (res.error === "Cancelled") cancelledHere = true;
+            else failures.push({ item: i, node: n.id, error: res.error ?? "Failed" });
+            item.failed = true;
+          }
         }
       }
-    }
-    onProgress?.(src.id, 1, "");
-    // Stopped part way: the files not finished aren't done, so "Only new files" still has them next time.
-    const finished = new Set<number>();
-    if (cancelledHere) {
-      for (const [i, item] of each.items.entries()) {
-        const all = mine.map((n) => runs.get(n.id)!.find((x) => x.item === i)?.r);
-        if (all.every((x) => x && (x.status === "ok" || x.status === "cached"))) finished.add(i);
-        else item.failed = true;
-      }
-    }
-    const named = (f: { item: number; error: string }) => `${each.items[f.item].name}: ${f.error}`;
-    for (const n of mine) {
-      const def = registry.get(n.type);
-      const list = runs.get(n.id)!;
+      onProgress?.(src.id, 1, "");
+      // Stopped part way: the files not finished aren't done, so "Only new files" still has them next time.
+      const finished = new Set<number>();
       if (cancelledHere) {
-        // The files that were finished before Cancel are still saved; the rest aren't.
-        const outputs = saves.has(n.id) ? batchOutputs(list.filter((x) => finished.has(x.item))) : {};
-        const kept = Object.keys(outputs).length ? finished.size : 0;
-        finish(n.id, { status: "error", outputs, error: kept ? `Cancelled after ${kept} of ${each.items.length} files. Those ${kept} are saved` : "Cancelled" });
-        continue;
+        for (const [i, item] of each.items.entries()) {
+          const all = mine.map((n) => runs.get(n.id)!.find((x) => x.item === i)?.r);
+          if (all.every((x) => x && (x.status === "ok" || x.status === "cached"))) finished.add(i);
+          else item.failed = true;
+        }
       }
-      const ok = list.filter((x) => x.r.status === "ok" || x.r.status === "cached");
-      const fails = failures.filter((f) => f.node === n.id);
-      // A file that couldn't be opened fails at the folder; the nodes right after it say so.
-      const unopened = failures.filter((f) => !f.node);
-      const outputs = batchOutputs(ok);
-      const renderKey = list.find((x) => x.r.renderKey)?.r.renderKey;
-      const whole = !fails.length && !unopened.length && ok.length === list.length && ok.length > 0;
-      const key = whole && def?.kind === "job" && renderKey ? renderKey : hash(list.map((x) => x.r.key ?? "-").join("|") + `|${failures.length}`);
-      const problem = fails.length
-        ? `${fails.length} of ${each.items.length} files failed here. ${named(fails[0])}`
-        : saves.has(n.id) && failures.length
-          ? `${failures.length} of ${each.items.length} files failed, the rest are saved. ${named(failures[0])}`
-          : undefined;
-      // Not up to date while files failed, so Render tries them again; till then the preview says why.
-      if (def?.kind === "job" && ok.length) cache.lastRender.set(lastOf(n.id), whole && renderKey ? { key: renderKey, outputs } : { key: `partial:${key}`, outputs, note: problem });
-      if (problem) {
-        // What worked is still written; the card says what didn't.
-        finish(n.id, { status: "error", outputs, key, renderKey, error: problem });
-      } else if (ok.length) {
-        const status = ok.every((x) => x.r.status === "cached") ? "cached" : "ok";
-        finish(n.id, { status, outputs, key, renderKey, error: unopened.length ? `Couldn't open ${unopened.length} of ${each.items.length} files. ${named(unopened[0])}` : undefined });
-      } else {
-        // Waiting or skipped in every run (not connected, say): the last run says why.
-        const last = list[list.length - 1]?.r;
-        finish(n.id, last ?? { status: "waiting", outputs: {}, error: unopened.length ? named(unopened[0]) : "No files" });
+      const named = (f: { item: number; error: string }) => `${each.items[f.item].name}: ${f.error}`;
+      for (const n of mine) {
+        const def = registry.get(n.type);
+        const list = runs.get(n.id)!;
+        if (cancelledHere) {
+          // The files that were finished before Cancel are still saved; the rest aren't.
+          const outputs = saves.has(n.id) ? batchOutputs(list.filter((x) => finished.has(x.item))) : {};
+          const kept = Object.keys(outputs).length ? finished.size : 0;
+          finish(n.id, { status: "error", outputs, error: kept ? `Cancelled after ${kept} of ${each.items.length} files. Those ${kept} are saved` : "Cancelled" });
+          continue;
+        }
+        const ok = list.filter((x) => x.r.status === "ok" || x.r.status === "cached");
+        const fails = failures.filter((f) => f.node === n.id);
+        // A file that couldn't be opened fails at the folder; the nodes right after it say so.
+        const unopened = failures.filter((f) => !f.node);
+        const outputs = batchOutputs(ok);
+        const renderKey = list.find((x) => x.r.renderKey)?.r.renderKey;
+        const whole = !fails.length && !unopened.length && ok.length === list.length && ok.length > 0;
+        const key = whole && def?.kind === "job" && renderKey ? renderKey : hash(list.map((x) => x.r.key ?? "-").join("|") + `|${failures.length}`);
+        const problem = fails.length
+          ? `${fails.length} of ${each.items.length} files failed here. ${named(fails[0])}`
+          : saves.has(n.id) && failures.length
+            ? `${failures.length} of ${each.items.length} files failed, the rest are saved. ${named(failures[0])}`
+            : undefined;
+        // Not up to date while files failed, so Render tries them again; till then the preview says why.
+        if (def?.kind === "job" && ok.length) cache.lastRender.set(lastOf(n.id), whole && renderKey ? { key: renderKey, outputs } : { key: `partial:${key}`, outputs, note: problem });
+        if (problem) {
+          // What worked is still written; the card says what didn't.
+          finish(n.id, { status: "error", outputs, key, renderKey, error: problem });
+        } else if (ok.length) {
+          const status = ok.every((x) => x.r.status === "cached") ? "cached" : "ok";
+          finish(n.id, { status, outputs, key, renderKey, error: unopened.length ? `Couldn't open ${unopened.length} of ${each.items.length} files. ${named(unopened[0])}` : undefined });
+        } else {
+          // Waiting or skipped in every run (not connected, say): the last run says why.
+          const last = list[list.length - 1]?.r;
+          finish(n.id, last ?? { status: "waiting", outputs: {}, error: unopened.length ? named(unopened[0]) : "No files" });
+        }
       }
+    } finally {
+      for (const p of held) cache.refs.release(p);
     }
-    for (const p of held) cache.refs.release(p);
   }
   return results;
 }

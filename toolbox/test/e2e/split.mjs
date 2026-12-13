@@ -42,7 +42,7 @@ const CASES = [
 function probe(file) {
   const out = spawnSync(ffmpeg, ["-hide_banner", "-i", file], { encoding: "utf8" }).stderr;
   const [, h, m, s] = /Duration: (\d+):(\d+):([\d.]+)/.exec(out) ?? [];
-  return { duration: h === undefined ? NaN : +h * 3600 + +m * 60 + +s, streams: out.split("\n").filter((l) => /Stream #/.test(l)).length };
+  return { duration: h === undefined ? NaN : +h * 3600 + +m * 60 + +s, streams: out.split("\n").filter((l) => /^\s*Stream #\d+:\d+/.test(l)).length };
 }
 
 async function runCase(c) {

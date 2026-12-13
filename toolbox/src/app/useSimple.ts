@@ -50,7 +50,13 @@ export function useSimple(flash: Flash, active: boolean) {
   /** True once the button was pressed for what's on the form now, so the saved files show. */
   const [ran, setRan] = useState(false);
 
-  const { runtime, setRuntime, setRuntimeOf, client, graphRef, shapes, webcams } = useRuntime(nodes, edges, flash, SCOPE, ONLY);
+  const { runtime, setRuntime, setRuntimeOf, client, graphRef, shapes, webcams } = useRuntime(nodes, edges, flash, SCOPE, ONLY, active);
+  const clearRuntime = useCallback(() => {
+    setRuntime((prev) => {
+      for (const r of Object.values(prev)) r?.bitmap?.close();
+      return {};
+    });
+  }, [setRuntime]);
   const docs = useMemo(
     () => ({
       activeId: SCOPE,
@@ -107,7 +113,7 @@ export function useSimple(flash: Flash, active: boolean) {
       if (input && w.form.input.kind === "link") input.params = { ...input.params, url: "" };
       const f = toFlow(g);
       given.current.clear();
-      setRuntime({});
+      clearRuntime();
       setNodes(f.nodes);
       setEdges(f.edges);
       setWorkflow(w);
@@ -116,7 +122,7 @@ export function useSimple(flash: Flash, active: boolean) {
       setRan(false);
       r.setOutputs([]);
     },
-    [r, setRuntime],
+    [clearRuntime, r],
   );
 
   const close = useCallback(() => {
@@ -128,10 +134,10 @@ export function useSimple(flash: Flash, active: boolean) {
     setWorkflow(undefined);
     setNodes([]);
     setEdges([]);
-    setRuntime({});
+    clearRuntime();
     setLink("");
     setRan(false);
-  }, [client, r.recording, r.rendering, setRuntime, webcams]);
+  }, [clearRuntime, client, r.recording, r.rendering, webcams]);
 
   // A form that uses the camera lets go of it when Graph view takes over.
   useEffect(() => {

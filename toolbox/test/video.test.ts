@@ -92,3 +92,29 @@ test("a video into a job node's single input waits with a reason", async () => {
   assert.equal(r.get("s")!.status, "waiting");
   assert.match(r.get("s")!.error!, /not a video/);
 });
+
+test("mapped video frames receive the consumer's live AbortSignal", async () => {
+  const seen: (AbortSignal | undefined)[] = [];
+  const spyReg = new Map(defs.map((d) => [d.type, d]));
+  spyReg.set("upper", {
+    ...registry.get("upper")!,
+    async run(i, _p, ctx) {
+      seen.push(ctx.signal);
+      return { text: { kind: "text", text: (i.text as TextValue).text.toUpperCase() } };
+    },
+  });
+  const cache = new ResultCache();
+  // First evaluate in preview (no abort signal), caching the mapped video node.
+  const preview = await evaluate(graph, { registry: spyReg, ctx: { mode: "preview", assets: new Map() }, cache });
+  const mapped = preview.get("u")!.outputs.text as VideoValue;
+  seen.length = 0;
+  // Now stream frames with a fresh AbortController: the cached mapped node must pass it through.
+  const ac = new AbortController();
+  for await (const _f of mapped.frames(ac.signal)) {
+    ac.abort();
+    break;
+  }
+  assert.equal(seen.length, 1);
+  assert.equal(seen[0], ac.signal);
+  assert.equal(seen[0]?.aborted, true);
+});

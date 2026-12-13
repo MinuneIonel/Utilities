@@ -13,6 +13,7 @@ export interface Gpu {
 
 let enabled = true;
 let renderer: Promise<Gpu | null> | undefined;
+const lostDevices = new WeakSet<GPUDevice>();
 
 /** Turns the GPU path off (benchmarks, tests, or a machine where it misbehaves). */
 export function setGpuEnabled(on: boolean) {
@@ -30,6 +31,7 @@ async function create(): Promise<Gpu | null> {
     },
   });
   void device.lost.then(() => {
+    lostDevices.add(device);
     renderer = undefined;
   });
   const r = new GpuRenderer(device);
@@ -63,8 +65,14 @@ export async function preferGpu<T>(onGpu: (g: Gpu) => Promise<T | undefined>, on
       const r = await onGpu(g);
       if (r !== undefined) return r;
     } catch (e) {
-      console.warn("GPU pass failed, using the CPU from now on:", e);
-      enabled = false;
+      if (lostDevices.has(g.device)) {
+        // Recoverable device loss (sleep/wake, GPU reset): fall back to CPU for this frame and recreate next time.
+        renderer = undefined;
+        console.warn("WebGPU device lost, falling back to CPU for this frame:", e);
+      } else {
+        console.warn("GPU pass failed, using the CPU from now on:", e);
+        enabled = false;
+      }
     }
   }
   return onCpu();

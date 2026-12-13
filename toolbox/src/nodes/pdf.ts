@@ -15,6 +15,24 @@ export const pdfRender = () => import("./pdf-render");
 
 const num = (v: unknown, d: number) => (Number.isFinite(Number(v)) ? Number(v) : d);
 const baseName = (n: string) => n.replace(/\.pdf$/i, "") || "document";
+const cleanName = (v: unknown, fallback: string) => String(v ?? "").replace(/[\\/:*?"<>|]+/g, "-").trim() || fallback;
+
+/** Composites transparent pixels onto white before JPEG encoding (otherwise transparency turns black). */
+function flattenOnWhite(img: ImageValue): ImageValue {
+  let hasAlpha = false;
+  for (let i = 3; i < img.data.length; i += 4) if (img.data[i] < 255) { hasAlpha = true; break; }
+  if (!hasAlpha) return img;
+  const out = new Uint8ClampedArray(img.data.length);
+  for (let i = 0; i < img.data.length; i += 4) {
+    const a = img.data[i + 3] / 255;
+    const inv = 255 * (1 - a);
+    out[i] = Math.round(img.data[i] * a + inv);
+    out[i + 1] = Math.round(img.data[i + 1] * a + inv);
+    out[i + 2] = Math.round(img.data[i + 2] * a + inv);
+    out[i + 3] = 255;
+  }
+  return { ...img, data: out };
+}
 
 export async function documentOf(name: string, bytes: Uint8Array): Promise<DocumentValue> {
   const { inspect, PasswordError } = await engine();
@@ -79,7 +97,7 @@ export const pdfMerge: NodeDef = {
     const docs = ["a", "b", "c", "d"].map((k) => inputs[k] as DocumentValue | undefined).filter((d): d is DocumentValue => !!d);
     const sources: Source[] = docs.map((d) => ({ kind: "pdf", bytes: d.bytes }));
     const bytes = await (await engine()).build(sources, { pages: allPages(docs) });
-    return { document: { kind: "document", name: `${params.name || "merged"}.pdf`, bytes, pageCount: allPages(docs).length } };
+    return { document: { kind: "document", name: `${cleanName(params.name, "merged")}.pdf`, bytes, pageCount: allPages(docs).length } };
   },
 };
 
@@ -239,7 +257,7 @@ export const imagesToPdf: NodeDef = {
     const max = Math.max(1, Math.floor(num(params.max, 200)));
     const pages: RasterPage[] = [];
     const add = async (img: ImageValue) =>
-      pages.push({ bytes: await encodeImage(img, "image/jpeg", num(params.quality, 85) / 100), mime: "image/jpeg" as const, width: (img.width * 72) / dpi, height: (img.height * 72) / dpi });
+      pages.push({ bytes: await encodeImage(flattenOnWhite(img), "image/jpeg", num(params.quality, 85) / 100), mime: "image/jpeg" as const, width: (img.width * 72) / dpi, height: (img.height * 72) / dpi });
     if (v.kind === "video") {
       let i = 0;
       for await (const f of v.frames(ctx.signal)) {
@@ -253,7 +271,7 @@ export const imagesToPdf: NodeDef = {
     } else await add(frameImage(v));
     if (!pages.length) throw new Error("No pages");
     const bytes = await (await engine()).fromRaster(pages);
-    return { document: { kind: "document", name: `${params.name || "images"}.pdf`, bytes, pageCount: pages.length } };
+    return { document: { kind: "document", name: `${cleanName(params.name, "images")}.pdf`, bytes, pageCount: pages.length } };
   },
 };
 
@@ -285,14 +303,18 @@ export const pdfToImages: NodeDef = {
     // Preview pages fit in the preview size; render pages use the DPI.
     const full = (w: number) => Math.min(dpi / 72, 8000 / w);
     let ratio = 1;
-    const poster = await renderPage(doc, at, (w, h) => {
-      if (ctx.mode !== "preview") return full(w);
-      const s = Math.min(full(w), 1280 / Math.max(w, h));
-      ratio = s / full(w);
-      return s;
-    });
-    poster.scale = ratio;
-    doc.close();
+    let poster: ImageValue;
+    try {
+      poster = await renderPage(doc, at, (w, h) => {
+        if (ctx.mode !== "preview") return full(w);
+        const s = Math.min(full(w), 1280 / Math.max(w, h));
+        ratio = s / full(w);
+        return s;
+      });
+      poster.scale = ratio;
+    } finally {
+      doc.close();
+    }
     const video: VideoValue = {
       kind: "video",
       of: "image",

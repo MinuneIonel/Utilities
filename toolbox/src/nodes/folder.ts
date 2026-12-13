@@ -2,7 +2,7 @@
 // Render so next week's files are picked up (desktop app only). The worker lists the folders a
 // graph names before running it (refreshFolders), so the node's cache key knows what's in them.
 import { FOLDER_KINDS, folderKind, folderName, folderSummary, listingDigest, newOnly, nothingToDo, type DoneFiles, type FolderEntry, type FolderKind } from "../folder-input";
-import type { EachValue, Graph, NodeDef, NodeResult, Params, PortDef, RunContext, Value } from "../runtime/types";
+import type { DiskMedia, EachValue, Graph, NodeDef, NodeResult, Params, PortDef, RunContext, Value } from "../runtime/types";
 import { audioCodec } from "./audio";
 import { localUrl } from "./bytes";
 import { listOfImages } from "./file";
@@ -126,11 +126,23 @@ async function readEntry(e: FolderEntry): Promise<File> {
 
 /** A whole video, sound or PDF of the folder, as its own input node would give it. */
 async function openEntry(kind: FolderKind, e: FolderEntry, ctx: RunContext, about?: string): Promise<Value> {
-  const file = await readEntry(e);
   if (kind === "videos") {
-    const video = await (await videoCodec()).videoFromFile(file, videoInput.defaults(), ctx);
+    // Stream videos directly from disk via Range requests instead of loading multi-GB files into RAM.
+    const url = localUrl(e.path);
+    const probe = await fetch(url, { headers: { Range: "bytes=0-0" } });
+    if (!probe.ok) throw new Error(probe.status === 404 ? `${e.name} was moved or deleted. Render again` : `Toolbox can't read ${e.name}`);
+    const media: DiskMedia = {
+      kind: "disk",
+      path: e.path,
+      size: e.size,
+      name: e.name.split("/").pop() ?? e.name,
+      type: probe.headers.get("content-type") ?? "",
+      url,
+    };
+    const video = await (await videoCodec()).videoFromFile(media, videoInput.defaults(), ctx);
     return { ...video, about };
   }
+  const file = await readEntry(e);
   const bytes = new Uint8Array(await file.arrayBuffer());
   if (kind === "sounds") return { kind: "audio", name: file.name, mime: file.type, bytes, duration: await (await audioCodec()).duration(bytes), about };
   return { ...(await documentOf(file.name, bytes)), about };

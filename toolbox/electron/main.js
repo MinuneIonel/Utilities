@@ -15,7 +15,7 @@ import { createPathSet } from "./path-set.js";
 import { serveRange } from "./range.js";
 import { isSafeSaveName, isSafeToOpenPath, numberedOwn, saveAction, saveFoldersInGraph, stripUntrustedSignIn, subFolder } from "./save-policy.js";
 import { createScratch } from "./scratch.js";
-import { registerTools } from "./tools.js";
+import { killAllTools, registerTools } from "./tools.js";
 import { registerUpdater } from "./updater.js";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -254,7 +254,7 @@ ipcMain.handle("save-file", async (_e, name, data, folder, opts = {}) => {
     if (action === "number") target = await freeName(folder, baseName);
     if (action === "replace") {
       // Written next to it first, so a failed write never loses the earlier file.
-      const part = `${target}.part`;
+      const part = `${target}.${process.pid}.part`;
       try {
         await put(part);
         await rename(part, target);
@@ -473,7 +473,7 @@ ipcMain.handle("open-graph", async () => {
 
 /** Writes a graph file next to its old self first, so a failed write never loses the old one. */
 async function writeGraph(p, text) {
-  const part = `${p}.part`;
+  const part = `${p}.${process.pid}.part`;
   try {
     await writeFile(part, text, "utf8");
     await rename(part, p);
@@ -630,8 +630,9 @@ async function serveApp(req) {
   return file.endsWith(".html") ? withHeaders(res, { "Content-Security-Policy": APP_CSP, "X-Content-Type-Options": "nosniff" }) : res;
 }
 
-/** Saves now what the app remembers, and removes the scratch folder. */
+/** Saves now what the app remembers, kills running tools, and removes the scratch folder. */
 function cleanUp() {
+  killAllTools();
   written?.flush();
   allowed?.flush();
   allowedDirs?.flush();
@@ -716,8 +717,8 @@ async function startRun(run) {
 app.whenReady().then(() => {
   if (!firstInstance) return;
   scratch();
-  // Tools read the files the person gave Toolbox, and Toolbox's own results in the scratch folder.
-  registerTools((p) => allowedFiles().has(p) || runAllowed(p) || scratch().inside(p), scratch());
+  // Tools read the files the person gave Toolbox, allowed folders, and Toolbox's own results in the scratch folder.
+  registerTools(async (p) => allowedFiles().has(p) || runAllowed(p) || scratch().inside(p) || (await inAllowedFolder(p)), scratch());
   registerModels();
   if (runArgs) {
     // No Dock icon for a run on a Mac.

@@ -39,16 +39,17 @@ export const ditherRecipe: NodeDef = {
     w = Math.max(1, Math.round(w * s));
     h = Math.max(1, Math.round(h * s));
     const big = params.size !== "pixels";
+    const outScale = big ? src.scale : 1;
     const image = await preferGpu<ImageValue>(
       async (g) => {
         if (!g.dither.fits(w, h, src.width, src.height)) return undefined;
         const out = await g.dither.render(src.data, src.width, src.height, w, h, recipe, big ? { outWidth: src.width, outHeight: src.height } : {});
-        return { kind: "image", width: out.width, height: out.height, data: out.rgba, scale: src.scale };
+        return { kind: "image", width: out.width, height: out.height, data: out.rgba, scale: outScale };
       },
       () => {
         const work = scaleImage(src, w, h, true);
         const out = render(work.data, w, h, recipe);
-        return { kind: "image", width: w, height: h, data: out.rgba, scale: src.scale };
+        return { kind: "image", width: w, height: h, data: out.rgba, scale: outScale };
       },
     );
     // The GPU draws the big pixels itself unless the recipe ended on the CPU.
