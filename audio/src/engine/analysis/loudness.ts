@@ -218,12 +218,13 @@ export class LoudnessMeter {
     }
     const maxST = shortTerm.length ? lufs(shortTerm.reduce((m, p) => Math.max(m, p), 0)) : integrated;
 
+    const tp = Math.max(this.truePeak, this.peak);
     return {
       integrated,
       range,
       maxShortTerm: maxST,
-      truePeak: 20 * Math.log10(Math.max(this.truePeak, this.peak) || 1e-12),
-      samplePeak: 20 * Math.log10(this.peak || 1e-12),
+      truePeak: tp > 0 ? 20 * Math.log10(tp) : -Infinity,
+      samplePeak: this.peak > 0 ? 20 * Math.log10(this.peak) : -Infinity,
       rms: toDb(this.count ? this.sumSquares / this.count : 0),
     };
   }

@@ -1,7 +1,7 @@
-import { ALGORITHMS, dither } from "./dither";
-import { PaletteMatcher, extractPalette, type DistanceMode } from "./color";
-import { adjust, boxBlur, edges, gradientMap, grain, posterize, unsharp } from "./filters";
-import { PRESETS, hexToRgb } from "./palettes";
+import { ALGORITHMS, dither } from "./dither.ts";
+import { PaletteMatcher, extractPalette, type DistanceMode } from "./color.ts";
+import { adjust, boxBlur, edges, gradientMap, grain, posterize, unsharp } from "./filters.ts";
+import { PRESETS, hexToRgb } from "./palettes.ts";
 
 export type ParamValue = number | boolean | string | string[];
 
@@ -48,7 +48,9 @@ export function resolvePalette(p: Record<string, ParamValue>, source?: Uint8Clam
     const count = num(p.extractCount);
     // Cheap fingerprint so a still image doesn't re-run median cut on every tweak.
     let fp = `${count}:${source.length}`;
-    for (let i = 0; i < source.length; i += Math.max(4, (source.length / 64) & ~3)) fp += "," + source[i];
+    for (let i = 0; i + 2 < source.length; i += Math.max(4, (source.length / 64) & ~3)) {
+      fp += `,${source[i]}.${source[i + 1]}.${source[i + 2]}`;
+    }
     let hit = extractCache.get(fp);
     if (!hit) {
       hit = extractPalette(source, count).map(([r, g, b]) => "#" + [r, g, b].map((v) => v.toString(16).padStart(2, "0")).join(""));

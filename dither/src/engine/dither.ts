@@ -1,5 +1,5 @@
-import { blueNoise, BLUE_NOISE_SIZE } from "./bluenoise";
-import { PaletteMatcher } from "./color";
+import { blueNoise, BLUE_NOISE_SIZE } from "./bluenoise.ts";
+import { PaletteMatcher } from "./color.ts";
 
 /** [dx, dy, weight] triples; weights are divided by the kernel's divisor. */
 type Kernel = { divisor: number; taps: [number, number, number][] };

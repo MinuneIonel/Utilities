@@ -32,6 +32,8 @@ export interface RestoreOptions {
 
 export interface RestoreResult {
   text: string;
+  /** Normalized input text matching `words[i].start..end` offsets. */
+  sourceText: string;
   words: RestoredWord[];
 }
 
@@ -64,7 +66,7 @@ export function restore(input: string, model: Model, options: RestoreOptions = {
       const agree = alternatives.filter((a) => agreesWith(lower, a.form));
       if (agree.length) {
         const total = agree.reduce((s, a) => s + a.p, 0);
-        alternatives = agree.map((a) => ({ form: a.form, p: a.p / total }));
+        alternatives = agree.map((a) => ({ form: a.form, p: total > 0 ? a.p / total : 1 / agree.length }));
       } else {
         alternatives = [{ form: lower, p: 1 }, ...alternatives.filter((a) => a.form !== lower)];
       }
@@ -85,7 +87,7 @@ export function restore(input: string, model: Model, options: RestoreOptions = {
     pos = w.end;
   }
   result += text.slice(pos);
-  return { text: result, words: out };
+  return { text: result, sourceText: text, words: out };
 }
 
 /** Diacritics already in the typed word must appear in the candidate. */

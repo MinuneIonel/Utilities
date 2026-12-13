@@ -39,7 +39,6 @@ worker.onmessage = (e: MessageEvent<WorkerMessage>) => {
   if (m.type === "ready") {
     ready = true;
     status.textContent = `Model ready: ${m.words.toLocaleString()} words, ${m.ambiguous.toLocaleString()} decided by context${m.neural ? ", neural helper on" : ""} (${Math.round(m.ms)} ms)`;
-    schedule(0);
   } else if (m.type === "error") {
     status.textContent = `Could not load the model: ${m.message}`;
     status.classList.add("error");
@@ -73,7 +72,7 @@ function isUnsure(w: RestoredWord): boolean {
 
 function render(): void {
   if (!result) return;
-  const text = input.value.normalize("NFC");
+  const text = result.sourceText;
   const frag = document.createDocumentFragment();
   let pos = 0;
   let changed = 0;
@@ -144,8 +143,11 @@ function openPopover(span: HTMLElement): void {
   const r = span.getBoundingClientRect();
   popover.hidden = false;
   const pw = popover.offsetWidth;
+  const ph = popover.offsetHeight;
   popover.style.left = `${Math.max(8, Math.min(r.left, window.innerWidth - pw - 8))}px`;
-  popover.style.top = `${r.bottom + 6}px`;
+  const below = r.bottom + 6;
+  const top = below + ph <= window.innerHeight - 8 ? below : Math.max(8, r.top - ph - 6);
+  popover.style.top = `${top}px`;
 }
 
 function closePopover(): void {
@@ -192,6 +194,7 @@ input.addEventListener("input", () => {
 function setText(text: string): void {
   input.value = text;
   overrides = new Map();
+  lastWordCount = (text.match(/\p{L}+/gu) ?? []).length;
   save();
   schedule(0);
 }
@@ -267,6 +270,7 @@ async function openFile(f: File): Promise<void> {
 
 const drop = $("drop");
 window.addEventListener("dragover", (e) => {
+  if (!e.dataTransfer?.types.includes("Files")) return;
   e.preventDefault();
   drop.classList.add("show");
 });

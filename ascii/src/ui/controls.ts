@@ -84,11 +84,14 @@ export function mountControls(root: HTMLElement, get: () => Settings, onChange: 
       row.className = "row";
       const label = document.createElement("label");
       label.textContent = ctl.label;
+      const ctlId = `ascii-ctl-${"key" in ctl ? String(ctl.key) : "theme"}`;
+      label.htmlFor = ctlId;
       row.append(label);
       let update: () => void = () => {};
 
       if (ctl.kind === "range") {
         const input = document.createElement("input");
+        input.id = ctlId;
         input.type = "range";
         Object.assign(input, { min: String(ctl.min), max: String(ctl.max), step: String(ctl.step) });
         const out = document.createElement("output");
@@ -103,6 +106,7 @@ export function mountControls(root: HTMLElement, get: () => Settings, onChange: 
         };
       } else if (ctl.kind === "select") {
         const sel = document.createElement("select");
+        sel.id = ctlId;
         ctl.options.forEach(([v, l]) => sel.append(new Option(l, v)));
         sel.addEventListener("change", () => set(ctl.key, sel.value));
         row.append(sel);
@@ -110,12 +114,14 @@ export function mountControls(root: HTMLElement, get: () => Settings, onChange: 
       } else if (ctl.kind === "check") {
         row.classList.add("toggle-row");
         const input = document.createElement("input");
+        input.id = ctlId;
         input.type = "checkbox";
         input.addEventListener("change", () => set(ctl.key, input.checked));
         row.append(input);
         update = () => (input.checked = get()[ctl.key] as boolean);
       } else if (ctl.kind === "text") {
         const input = document.createElement("input");
+        input.id = ctlId;
         input.type = "text";
         input.placeholder = ctl.placeholder ?? "";
         input.addEventListener("input", () => {
@@ -130,6 +136,7 @@ export function mountControls(root: HTMLElement, get: () => Settings, onChange: 
         const wrap = document.createElement("div");
         wrap.className = "color-pick";
         const input = document.createElement("input");
+        input.id = ctlId;
         input.type = "color";
         input.addEventListener("input", () => set(ctl.key, input.value));
         wrap.append(input);
@@ -151,6 +158,7 @@ export function mountControls(root: HTMLElement, get: () => Settings, onChange: 
         };
       } else {
         const sel = document.createElement("select");
+        sel.id = ctlId;
         sel.append(new Option("Choose…", ""));
         THEMES.forEach((t, i) => sel.append(new Option(t.name, String(i))));
         sel.addEventListener("change", () => {

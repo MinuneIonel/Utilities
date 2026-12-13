@@ -85,9 +85,11 @@ export async function processImage(src: RGBAImage, job: ImageJob): Promise<Image
     let lo = 1;
     let hi = job.quality - 1;
     let best: { bytes: Uint8Array; q: number } | null = null;
+    let q1Bytes: Uint8Array | null = null;
     while (lo <= hi) {
       const mid = Math.floor((lo + hi) / 2);
       const b = await encodeImage(img, job, mid);
+      if (mid === 1) q1Bytes = b;
       if (b.length <= job.maxBytes) {
         best = { bytes: b, q: mid };
         lo = mid + 1;
@@ -97,7 +99,7 @@ export async function processImage(src: RGBAImage, job: ImageJob): Promise<Image
       bytes = best.bytes;
       quality = best.q;
     } else {
-      bytes = await encodeImage(img, job, 1);
+      bytes = q1Bytes ?? (await encodeImage(img, job, 1));
       quality = 1;
       fits = false;
     }

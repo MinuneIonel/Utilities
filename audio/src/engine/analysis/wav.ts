@@ -20,19 +20,16 @@ export function readWav(bytes: Uint8Array): DecodedAudio {
     let size = v.getUint32(o + 4, true);
     const body = o + 8;
     if (id === "fmt ") {
+      if (size < 16 || body + 16 > bytes.length) throw new Error("WAV format chunk is truncated");
       format = v.getUint16(body, true);
       channels = v.getUint16(body + 2, true);
       rate = v.getUint32(body + 4, true);
       bits = v.getUint16(body + 14, true);
       // WAVE_FORMAT_EXTENSIBLE: the real format is the first two bytes of the sub-format GUID.
-      if (format === 0xfffe && size >= 26) format = v.getUint16(body + 24, true);
+      if (format === 0xfffe && size >= 26 && body + 26 <= bytes.length) format = v.getUint16(body + 24, true);
     } else if (id === "data") {
       if (!channels || !rate) throw new Error("WAV file has no format chunk before its samples");
-      // ffmpeg writes 0 or 0xFFFFFFFF as the size when it streams; take the rest of the file.
-      if (size === 0 || size === 0xffffffff || body + size > bytes.length) size = bytes.length - body;
-      const width = bits / 8;
-      const frames = Math.floor(size / (width * channels));
-      const planes = Array.from({ length: channels }, () => new Float32Array(frames));
+      if (channels > 32) throw new Error(`Unsupported WAV channel count (${channels})`);
       const read =
         format === 3 && bits === 32 ? (p: number) => v.getFloat32(p, true)
         : format === 3 && bits === 64 ? (p: number) => v.getFloat64(p, true)
@@ -42,10 +39,17 @@ export function readWav(bytes: Uint8Array): DecodedAudio {
         : format === 1 && bits === 8 ? (p: number) => (v.getUint8(p) - 128) / 128
         : undefined;
       if (!read) throw new Error(`WAV sample format ${format}/${bits}-bit isn't supported`);
+      // ffmpeg writes 0 or 0xFFFFFFFF as the size when it streams; take the rest of the file.
+      if (size === 0 || size === 0xffffffff || body + size > bytes.length) size = bytes.length - body;
+      const width = bits / 8;
+      const frames = Math.floor(size / (width * channels));
+      const planes = Array.from({ length: channels }, () => new Float32Array(frames));
       for (let i = 0, p = body; i < frames; i++) for (let c = 0; c < channels; c++, p += width) planes[c][i] = read(p);
       return { sampleRate: rate, planes };
     }
-    o = body + size + (size & 1);
+    const next = body + size + (size & 1);
+    if (next <= o) break;
+    o = next;
   }
   throw new Error("WAV file has no samples");
 }

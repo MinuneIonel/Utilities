@@ -1,6 +1,7 @@
 import "./style.css";
 import { zipSync } from "fflate";
 import {
+  ffmpegProbe,
   IMAGE_FORMATS,
   kindOf,
   planGeometry,
@@ -148,12 +149,14 @@ function fmtBytes(n: number): string {
 
 function fmtTime(t: number): string {
   if (!isFinite(t)) return "–";
-  const m = Math.floor(t / 60);
-  const s = t - m * 60;
+  const centis = Math.round(Math.max(0, t) * 100);
+  const m = Math.floor(centis / 6000);
+  const s = (centis % 6000) / 100;
   return `${m}:${s.toFixed(2).padStart(5, "0")}`;
 }
 
 function change(before: number, after: number): string {
+  if (before <= 0) return "±0%";
   const pct = Math.round((after / before - 1) * 100);
   return `${pct > 0 ? "+" : pct < 0 ? "−" : "±"}${Math.abs(pct)}%`;
 }
@@ -239,27 +242,51 @@ function plannedSize(it: Item): { width: number; height: number } {
 // ---------------------------------------------------------------- image workers
 
 const POOL = Math.max(1, Math.min(3, (navigator.hardwareConcurrency || 2) - 1));
-const workers: { w: Worker; busy: boolean }[] = [];
+interface WorkerSlot {
+  w: Worker;
+  busy: boolean;
+  activeId?: number;
+}
+const workers: WorkerSlot[] = [];
 const pending = new Map<number, { resolve: (r: ImageResult) => void; reject: (e: Error) => void }>();
 const waiting: (() => void)[] = [];
 let reqId = 1;
 
-function getWorker(): Promise<{ w: Worker; busy: boolean }> {
+function getWorker(): Promise<WorkerSlot> {
   const free = workers.find((w) => !w.busy);
-  if (free) return Promise.resolve(free);
+  if (free) {
+    free.busy = true;
+    return Promise.resolve(free);
+  }
   if (workers.length < POOL) {
     const w = new Worker(new URL("./image-worker.ts", import.meta.url), { type: "module" });
-    const slot = { w, busy: false };
+    const slot: WorkerSlot = { w, busy: true };
+    const failSlot = (msg: string) => {
+      const id = slot.activeId;
+      slot.activeId = undefined;
+      const idx = workers.indexOf(slot);
+      if (idx >= 0) workers.splice(idx, 1);
+      w.terminate();
+      if (id !== undefined) {
+        const p = pending.get(id);
+        pending.delete(id);
+        p?.reject(new Error(msg));
+      }
+      waiting.shift()?.();
+    };
     w.onmessage = (e) => {
       const { id, result, error } = e.data;
       const p = pending.get(id);
       pending.delete(id);
+      slot.activeId = undefined;
       slot.busy = false;
       waiting.shift()?.();
       if (!p) return;
       if (error) p.reject(new Error(error));
       else p.resolve(result);
     };
+    w.onerror = (e) => failSlot(e.message || "Image worker crashed");
+    w.onmessageerror = () => failSlot("Image worker returned an unreadable message");
     workers.push(slot);
     return Promise.resolve(slot);
   }
@@ -268,8 +295,8 @@ function getWorker(): Promise<{ w: Worker; busy: boolean }> {
 
 async function runImage(file: File, job: ImageJob): Promise<ImageResult> {
   const slot = await getWorker();
-  slot.busy = true;
   const id = reqId++;
+  slot.activeId = id;
   return new Promise((resolve, reject) => {
     pending.set(id, { resolve, reject });
     slot.w.postMessage({ id, file, job } satisfies ImageRequest);
@@ -303,9 +330,13 @@ async function convert(it: Item) {
       it.label = "Encoding";
       it.progress = -1;
       refresh(it);
-      const r = await runImage(it.file, imageJob(it));
+      const job = imageJob(it);
+      const r = await runImage(it.file, job);
       out = r;
-      if (settings.image.maxKB > 0) note = r.fits ? `quality ${r.quality}` : `still over ${settings.image.maxKB} KB at the lowest quality`;
+      if (job.maxBytes && IMAGE_FORMATS[job.format].lossy && !job.lossless) {
+        const kb = Math.round(job.maxBytes / 1024);
+        note = r.fits ? `quality ${r.quality}` : `still over ${kb} KB at the lowest quality`;
+      }
     } else {
       const job = videoJob(it);
       const ac = new AbortController();
@@ -327,6 +358,7 @@ async function convert(it: Item) {
       videoChain = run.catch(() => undefined);
       out = await run;
     }
+    if (!items.includes(it)) return;
     const blob = new Blob([out.bytes as BlobPart], { type: out.mime });
     it.result = { blob, url: URL.createObjectURL(blob), name: outName(it, out.ext), width: out.width, height: out.height, via: out.via, note };
     it.status = "done";
@@ -402,7 +434,10 @@ async function load(it: Item) {
       const { width, height } = await loadImageSize(it.url);
       it.width = width;
       it.height = height;
-      if (it.isGif) it.info = { width, height, duration: 0, hasAudio: false, reader: "ffmpeg" };
+      if (it.isGif) {
+        const probed = await ffmpegProbe(it.file).catch(() => null);
+        it.info = { width, height, duration: probed?.duration ?? 0, hasAudio: false, reader: "ffmpeg", codec: "gif" };
+      }
     } else {
       const [info, playable] = await Promise.all([probeVideo(it.file), canPlay(it.url)]);
       it.info = info;

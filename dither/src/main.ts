@@ -46,24 +46,31 @@ let reqId = 0;
 worker.onmessage = (e: MessageEvent<RenderResponse>) => {
   busy = false;
   const res = e.data;
-  if (res.error) {
-    toast(res.error);
-  } else {
-    last = res;
-    if (outCanvas.width !== res.w || outCanvas.height !== res.h) {
-      outCanvas.width = res.w;
-      outCanvas.height = res.h;
-      applyZoom();
+  if (res.id === reqId) {
+    if (res.error) {
+      toast(res.error);
+    } else {
+      last = res;
+      if (outCanvas.width !== res.w || outCanvas.height !== res.h) {
+        outCanvas.width = res.w;
+        outCanvas.height = res.h;
+        applyZoom();
+      }
+      outCtx.putImageData(new ImageData(res.rgba as Uint8ClampedArray<ArrayBuffer>, res.w, res.h), 0, 0);
+      stack.showPalette(res.palette);
+      stats.textContent = `${res.w}×${res.h} · ${res.ms.toFixed(0)} ms`;
+      if (recorder) drawRecordFrame();
     }
-    outCtx.putImageData(new ImageData(res.rgba as Uint8ClampedArray<ArrayBuffer>, res.w, res.h), 0, 0);
-    stack.showPalette(res.palette);
-    stats.textContent = `${res.w}×${res.h} · ${res.ms.toFixed(0)} ms`;
-    if (recorder) drawRecordFrame();
   }
   if (pending && source?.kind === "image") {
     pending = false;
     requestRender();
   }
+};
+worker.onerror = (e) => {
+  busy = false;
+  pending = false;
+  toast(e.message || "Render worker failed");
 };
 
 /** Renders the current source through the stack. Coalesces calls while the worker is busy. */
@@ -98,12 +105,26 @@ function workSize() {
   return { w: Math.max(1, Math.round(w * s)), h: Math.max(1, Math.round(h * s)) };
 }
 
-// Video sources render continuously; the worker being busy naturally drops frames.
-function videoLoop() {
-  if (source?.kind === "video" && !paused && !busy && source.el.readyState >= 2) requestRender();
-  requestAnimationFrame(videoLoop);
+// Video sources render continuously while playing; idle on static images or when paused.
+let rafId = 0;
+function startVideoLoop() {
+  if (rafId) return;
+  const tick = () => {
+    if (source?.kind !== "video" || paused) {
+      rafId = 0;
+      return;
+    }
+    if (!busy && source.el.readyState >= 2) requestRender();
+    rafId = requestAnimationFrame(tick);
+  };
+  rafId = requestAnimationFrame(tick);
 }
-requestAnimationFrame(videoLoop);
+function stopVideoLoop() {
+  if (rafId) {
+    cancelAnimationFrame(rafId);
+    rafId = 0;
+  }
+}
 
 // ---------------------------------------------------------------- recipe + stack
 
@@ -241,10 +262,13 @@ async function importRecipeFile(f: File) {
 // ---------------------------------------------------------------- sources
 
 function stopVideo() {
+  stopVideoLoop();
   if (source?.kind === "video") {
     source.el.pause();
     source.stream?.getTracks().forEach((t) => t.stop());
     if (source.el.src.startsWith("blob:")) URL.revokeObjectURL(source.el.src);
+  } else if (source?.kind === "image" && source.el instanceof ImageBitmap) {
+    source.el.close();
   }
 }
 
@@ -257,6 +281,7 @@ function setSource(s: Source) {
   $("source-info").textContent = `${s.name} · ${s.w}×${s.h}`;
   fit = true;
   if (s.kind === "image") requestRender();
+  else startVideoLoop();
 }
 
 async function loadImageFile(f: Blob, name: string) {
@@ -400,8 +425,13 @@ window.addEventListener("paste", (e) => {
 $("pause").addEventListener("click", () => {
   if (source?.kind !== "video") return;
   paused = !paused;
-  if (paused) source.el.pause();
-  else source.el.play();
+  if (paused) {
+    source.el.pause();
+    stopVideoLoop();
+  } else {
+    source.el.play();
+    startVideoLoop();
+  }
   $("pause").textContent = paused ? "Play" : "Pause";
 });
 
@@ -487,7 +517,7 @@ $("export-png").addEventListener("click", () => {
 
 $("export-svg").addEventListener("click", () => {
   if (!last?.indices || !last.palette) return toast("SVG needs Dither as the last enabled step");
-  const svg = toSvg(last.indices, last.w, last.h, last.palette, exportScale());
+  const svg = toSvg(last.indices, last.w, last.h, last.palette, exportScale(), undefined, last.rgba);
   download(new Blob([svg], { type: "image/svg+xml" }), `${slug(baseName())}-${slug(recipe.name)}.svg`);
 });
 

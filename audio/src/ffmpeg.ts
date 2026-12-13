@@ -17,3 +17,10 @@ export function getFfmpeg(): Promise<FFmpeg> {
   });
   return instance;
 }
+
+/** Terminates and drops the cached ffmpeg.wasm instance after an unexpected crash. */
+export function resetFfmpeg() {
+  const cur = instance;
+  instance = null;
+  void cur?.then((ff) => ff.terminate()).catch(() => undefined);
+}

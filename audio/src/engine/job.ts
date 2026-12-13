@@ -59,8 +59,9 @@ export function defaultSettings(): AudioSettings {
 export function outputDuration(settings: AudioSettings, sourceDuration?: number): number | undefined {
   if (settings.trim) return Math.max(0, settings.trim.end - settings.trim.start);
   if (settings.cut && sourceDuration !== undefined) {
-    const { start, end } = settings.cut;
-    return Math.max(0, sourceDuration - (Math.min(end, sourceDuration) - Math.max(0, start)));
+    const lo = Math.min(sourceDuration, Math.max(0, settings.cut.start));
+    const hi = Math.min(sourceDuration, Math.max(lo, settings.cut.end));
+    return Math.max(0, sourceDuration - (hi - lo));
   }
   return sourceDuration;
 }
@@ -73,6 +74,10 @@ export function outputName(inputName: string, settings: AudioSettings): string {
 
 const fmt = (n: number) => String(Math.round(n * 1000) / 1000);
 
+function nearestRate(rate: number, allowed: number[]): number {
+  return allowed.reduce((best, r) => (Math.abs(r - rate) < Math.abs(best - rate) ? r : best), allowed[0]);
+}
+
 /**
  * ffmpeg arguments that turn `inPath` into `outPath` with these settings.
  * Pure, so the same job runs in ffmpeg.wasm, native ffmpeg, or a test.
@@ -81,14 +86,15 @@ export function buildArgs(inPath: string, outPath: string, settings: AudioSettin
   const def = FORMATS[settings.format];
   const args = ["-hide_banner", "-y", "-i", inPath];
 
+  const filters: string[] = [];
   if (settings.trim) {
+    if (settings.cut) throw new Error("Trim and cut can't be combined");
     const { start, end } = settings.trim;
     if (!(end > start) || start < 0) throw new Error(`Invalid trim range ${start}–${end}`);
-    // Output-side seek is sample accurate; audio decodes fast enough that it doesn't matter.
-    args.push("-ss", fmt(start), "-t", fmt(end - start));
+    // Trim inside the filter graph and reset timestamps to 0 so fades and loudness act on the trimmed clip.
+    filters.push(`atrim=start=${fmt(start)}:end=${fmt(end)}`, "asetpts=PTS-STARTPTS");
   }
 
-  const filters: string[] = [];
   // The parts either side of a cut, joined back together.
   const parts: string[] = [];
   if (settings.cut) {
@@ -105,13 +111,14 @@ export function buildArgs(inPath: string, outPath: string, settings: AudioSettin
   if (!parts.length) args.push("-map", "0:a:0");
   args.push("-map_metadata", "0");
 
+  // Normalize before fades and gain so loudnorm doesn't lift fade tails back up.
+  if (settings.normalize) filters.push("loudnorm=I=-16:TP=-1.5:LRA=11");
   const length = outputDuration(settings, sourceDuration);
   if (settings.fadeIn > 0) filters.push(`afade=t=in:st=0:d=${fmt(settings.fadeIn)}`);
   if (settings.fadeOut > 0 && length !== undefined) {
     const d = Math.min(settings.fadeOut, length);
     filters.push(`afade=t=out:st=${fmt(Math.max(0, length - d))}:d=${fmt(d)}`);
   }
-  if (settings.normalize) filters.push("loudnorm=I=-16:TP=-1.5:LRA=11");
   if (settings.gainDb !== 0) filters.push(`volume=${fmt(settings.gainDb)}dB`);
   if (parts.length) {
     const graph = parts.map((p, i) => `[0:a:0]${p}[p${i}]`);
@@ -121,7 +128,8 @@ export function buildArgs(inPath: string, outPath: string, settings: AudioSettin
   } else if (filters.length) args.push("-af", filters.join(","));
 
   // loudnorm works at 192 kHz internally, so pin a sane rate when the user kept the source rate.
-  const rate = settings.sampleRate ?? (settings.normalize ? 48000 : null);
+  const requestedRate = settings.sampleRate ?? (settings.normalize ? 48000 : null);
+  const rate = requestedRate ? nearestRate(requestedRate, def.sampleRates) : null;
   if (rate) args.push("-ar", String(rate));
   if (settings.channels) args.push("-ac", String(settings.channels));
 
@@ -136,7 +144,8 @@ export function estimateSize(settings: AudioSettings, sourceDuration?: number, s
   const def = FORMATS[settings.format];
   if (def.lossy) return ((settings.bitrate || def.defaultBitrate) * 1000 * length) / 8;
   const ch = settings.channels ?? sourceChannels;
-  const rate = settings.sampleRate ?? (settings.normalize ? 48000 : sourceRate);
+  const requested = settings.sampleRate ?? (settings.normalize ? 48000 : sourceRate);
+  const rate = settings.sampleRate || settings.normalize ? nearestRate(requested, def.sampleRates) : requested;
   const pcm = rate * ch * 2 * length;
   return settings.format === "flac" ? pcm * 0.6 : pcm + 44;
 }

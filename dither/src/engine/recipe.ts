@@ -1,4 +1,4 @@
-import { defaultParams, stepDef, type ParamValue, type StepContext } from "./steps";
+import { defaultParams, stepDef, type ParamValue, type StepContext } from "./steps.ts";
 
 export interface Step {
   id: string;
@@ -63,24 +63,26 @@ export function render(src: Uint8ClampedArray, w: number, h: number, recipe: Rec
  * renderer hands over here when it reaches a step it can't run), then packs
  * the result with the source's alpha.
  */
-export function renderFrom(rgb: Float32Array, src: Uint8ClampedArray, w: number, h: number, steps: Step[], frame = 0): RenderResult {
+export function renderFrom(rgb: Float32Array, src: Uint8ClampedArray, w: number, h: number, steps: Step[], frame = 0, hadDither = false): RenderResult {
   const t0 = now();
   const n = w * h;
   const ctx: StepContext = { w, h, frame, source: src };
+  let dithered = hadDither;
   for (const step of steps) {
     if (!step.enabled) continue;
     const def = stepDef(step.type);
     if (!def) continue;
     def.run(rgb, ctx, { ...defaultParams(step.type), ...step.params });
+    if (step.type === "dither") dithered = true;
     // A later non-dither step changes the colors, so indices no longer describe the image.
-    if (step.type !== "dither") ctx.indices = undefined;
+    else ctx.indices = undefined;
   }
   const rgba = new Uint8ClampedArray(n * 4);
   for (let i = 0; i < n; i++) {
     rgba[i * 4] = rgb[i * 3];
     rgba[i * 4 + 1] = rgb[i * 3 + 1];
     rgba[i * 4 + 2] = rgb[i * 3 + 2];
-    rgba[i * 4 + 3] = src[i * 4 + 3] >= 128 ? 255 : 0;
+    rgba[i * 4 + 3] = dithered ? (src[i * 4 + 3] >= 128 ? 255 : 0) : src[i * 4 + 3];
   }
   return { rgba, indices: ctx.indices, palette: ctx.indices ? ctx.palette : undefined, ms: now() - t0 };
 }

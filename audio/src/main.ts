@@ -11,7 +11,7 @@ import {
   type AudioSettings,
   type TrimRange,
 } from "./engine/index.ts";
-import { getFfmpeg } from "./ffmpeg.ts";
+import { getFfmpeg, resetFfmpeg } from "./ffmpeg.ts";
 
 interface Track {
   id: number;
@@ -59,19 +59,26 @@ const ui = {
 const tracks: Track[] = [];
 let current: Track | null = null;
 let nextId = 1;
+let selectSeq = 0;
 let busy = false;
+const resultUrls: string[] = [];
 
 // ---------- formatting ----------
 
 function formatTime(s: number): string {
-  const m = Math.floor(s / 60);
-  const rest = s - m * 60;
+  const centis = Math.round(Math.max(0, s) * 100);
+  const m = Math.floor(centis / 6000);
+  const rest = (centis % 6000) / 100;
   return `${m}:${rest.toFixed(2).padStart(5, "0")}`;
 }
 
 /** Accepts "83.5", "1:23.5" or "0:01:23.5". */
 function parseTime(text: string): number | null {
-  const parts = text.trim().split(":").map(Number);
+  const raw = text.trim();
+  if (!raw) return null;
+  const toks = raw.split(":");
+  if (toks.some((t) => !t.trim())) return null;
+  const parts = toks.map(Number);
   if (!parts.length || parts.some((p) => !Number.isFinite(p) || p < 0)) return null;
   return parts.reduce((acc, p) => acc * 60 + p, 0);
 }
@@ -91,12 +98,21 @@ function setStatus(text: string, error = false) {
 
 for (const f of FORMAT_LIST) ui.format.add(new Option(f.label, f.id));
 
-function fillBitrates() {
+function fillFormatOptions() {
   const def = FORMATS[ui.format.value as keyof typeof FORMATS];
-  const prev = Number(ui.bitrate.value);
+  const prevBitrate = Number(ui.bitrate.value);
   ui.bitrate.replaceChildren(...def.bitrates.map((b) => new Option(`${b} kbps`, String(b))));
-  ui.bitrate.value = String(def.bitrates.includes(prev) ? prev : def.defaultBitrate);
+  ui.bitrate.value = String(def.bitrates.includes(prevBitrate) ? prevBitrate : def.defaultBitrate);
   ui.bitrateRow.hidden = !def.lossy;
+
+  const prevRate = ui.sampleRate.value ? Number(ui.sampleRate.value) : null;
+  const opts = [new Option("Keep source", "")];
+  for (const r of def.sampleRates) {
+    const label = r % 1000 === 0 ? `${r / 1000} kHz` : `${(r / 1000).toFixed(2).replace(/0$/, "")} kHz`;
+    opts.push(new Option(label, String(r)));
+  }
+  ui.sampleRate.replaceChildren(...opts);
+  ui.sampleRate.value = prevRate && def.sampleRates.includes(prevRate) ? String(prevRate) : "";
 }
 
 function readSettings(trim: TrimRange | null): AudioSettings {
@@ -137,9 +153,9 @@ function loadSettings() {
   } catch {}
   const d = { ...defaultSettings(), ...s };
   ui.format.value = isAudioFormat(d.format) ? d.format : "mp3";
-  fillBitrates();
+  fillFormatOptions();
   if (d.bitrate) ui.bitrate.value = String(d.bitrate);
-  ui.sampleRate.value = d.sampleRate ? String(d.sampleRate) : "";
+  ui.sampleRate.value = d.sampleRate && FORMATS[ui.format.value as keyof typeof FORMATS].sampleRates.includes(d.sampleRate) ? String(d.sampleRate) : "";
   ui.channels.value = d.channels ? String(d.channels) : "";
   ui.fadeIn.value = String(d.fadeIn);
   ui.fadeOut.value = String(d.fadeOut);
@@ -147,7 +163,7 @@ function loadSettings() {
   ui.normalize.checked = d.normalize;
 }
 
-ui.format.addEventListener("change", fillBitrates);
+ui.format.addEventListener("change", fillFormatOptions);
 for (const el of [ui.format, ui.bitrate, ui.sampleRate, ui.channels, ui.fadeIn, ui.fadeOut, ui.gain, ui.normalize]) {
   el.addEventListener("change", () => {
     saveSettings();
@@ -242,8 +258,10 @@ ui.selectAll.addEventListener("click", () => {
 ui.zoom.addEventListener("input", () => wave.zoom(Number(ui.zoom.value)));
 
 async function select(track: Track) {
+  const seq = ++selectSeq;
   current = track;
   wave.pause();
+  wave.empty();
   regions.clearRegions();
   ui.drop.hidden = true;
   ui.editor.hidden = false;
@@ -254,12 +272,13 @@ async function select(track: Track) {
   try {
     await wave.loadBlob(track.file);
   } catch {
+    if (seq !== selectSeq || current !== track) return;
     // The browser can't decode some formats (WMA, AMR, some video); ffmpeg still can convert them.
     ui.fileInfo.textContent = "No preview for this format, but it can still be converted.";
     ui.trimStart.value = ui.trimEnd.value = "";
     return;
   }
-  if (current !== track) return;
+  if (seq !== selectSeq || current !== track) return;
   const buf = wave.getDecodedData();
   track.duration = wave.getDuration();
   track.channels = buf?.numberOfChannels;
@@ -325,6 +344,7 @@ function renderFiles() {
 
 function addResult(name: string, bytes: Uint8Array, mime: string) {
   const url = URL.createObjectURL(new Blob([bytes as BlobPart], { type: mime }));
+  resultUrls.push(url);
   const li = document.createElement("li");
   const label = document.createElement("span");
   label.className = "name";
@@ -340,10 +360,26 @@ function addResult(name: string, bytes: Uint8Array, mime: string) {
   link.href = url;
   link.download = name;
   link.textContent = "Download";
-  li.append(label, meta, audio, link);
+  const remove = document.createElement("button");
+  remove.className = "icon";
+  remove.textContent = "✕";
+  remove.title = "Remove result";
+  remove.addEventListener("click", () => {
+    audio.pause();
+    audio.removeAttribute("src");
+    URL.revokeObjectURL(url);
+    const idx = resultUrls.indexOf(url);
+    if (idx >= 0) resultUrls.splice(idx, 1);
+    li.remove();
+  });
+  li.append(label, meta, audio, link, remove);
   ui.results.prepend(li);
   return link;
 }
+
+window.addEventListener("pagehide", () => {
+  for (const u of resultUrls.splice(0)) URL.revokeObjectURL(u);
+});
 
 // ---------- conversion ----------
 
@@ -351,9 +387,11 @@ async function run(list: Track[]) {
   if (busy || !list.length) return;
   busy = true;
   renderFiles();
+  let ok = 0;
+  const failures: string[] = [];
   try {
     setStatus("Loading ffmpeg…");
-    const ff = await getFfmpeg();
+    let ff = await getFfmpeg();
     for (const [i, t] of list.entries()) {
       const prefix = list.length > 1 ? `${i + 1}/${list.length} ` : "";
       const onProgress = ({ progress }: { progress: number }) =>
@@ -365,13 +403,27 @@ async function run(list: Track[]) {
         const out = await convertAudio(ff, { name: t.file.name, bytes, duration: t.duration }, readSettings(t.trim));
         const link = addResult(out.name, out.bytes, out.mime);
         if (list.length === 1) link.click();
+        ok++;
+      } catch (err) {
+        console.error(err);
+        const msg = err instanceof Error ? err.message : String(err);
+        failures.push(`${t.file.name}: ${msg}`);
+        if (!/ffmpeg exited/i.test(msg)) {
+          resetFfmpeg();
+          if (i + 1 < list.length) ff = await getFfmpeg();
+        }
       } finally {
         ff.off("progress", onProgress);
       }
     }
-    setStatus(list.length > 1 ? `Converted ${list.length} files` : "Done");
+    if (failures.length) {
+      setStatus(ok ? `Converted ${ok}/${list.length} (${failures.length} failed: ${failures[0]})` : `Failed: ${failures[0]}`, true);
+    } else {
+      setStatus(list.length > 1 ? `Converted ${list.length} files` : "Done");
+    }
   } catch (err) {
     console.error(err);
+    resetFfmpeg();
     setStatus(`Failed: ${err instanceof Error ? err.message : String(err)}`, true);
   } finally {
     busy = false;

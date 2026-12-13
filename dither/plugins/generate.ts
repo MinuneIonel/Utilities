@@ -155,12 +155,12 @@ ${glslPalettes()}
 float dl_luma(vec3 c) { return dot(c, vec3(0.2126, 0.7152, 0.0722)); }
 
 vec3 dl_adjust(vec3 c) {
+  float l = dl_luma(c);
+  c = l + (c - l) * P_SATURATION;
   float k = P_CONTRAST / 100.0;
   float cf = k >= 0.0 ? 1.0 / max(0.01, 1.0 - k) : 1.0 + k;
   c = clamp((c - 0.5) * cf + 0.5 + P_BRIGHTNESS / 100.0, 0.0, 1.0);
-  c = pow(c, vec3(1.0 / P_GAMMA));
-  float l = dl_luma(c);
-  c = l + (c - l) * P_SATURATION;
+  c = pow(max(c, vec3(0.0)), vec3(1.0 / max(0.01, P_GAMMA)));
   if (P_INVERT) c = 1.0 - c;
   return c;
 }
@@ -522,19 +522,20 @@ __DEVICE__ float3 transform(int p_Width, int p_Height, int p_X, int p_Y, __TEXTU
   float b = _tex2D(p_TexB, sx, sy);
 
   // Adjust
+  float l = dl_luma(r, g, b);
+  r = l + (r - l) * saturation;
+  g = l + (g - l) * saturation;
+  b = l + (b - l) * saturation;
   float k = contrast / 100.0f;
   float cf = k >= 0.0f ? 1.0f / _fmaxf(0.01f, 1.0f - k) : 1.0f + k;
   float bo = brightness / 100.0f;
   r = _clampf((r - 0.5f) * cf + 0.5f + bo, 0.0f, 1.0f);
   g = _clampf((g - 0.5f) * cf + 0.5f + bo, 0.0f, 1.0f);
   b = _clampf((b - 0.5f) * cf + 0.5f + bo, 0.0f, 1.0f);
-  r = _powf(r, 1.0f / gammaValue);
-  g = _powf(g, 1.0f / gammaValue);
-  b = _powf(b, 1.0f / gammaValue);
-  float l = dl_luma(r, g, b);
-  r = l + (r - l) * saturation;
-  g = l + (g - l) * saturation;
-  b = l + (b - l) * saturation;
+  float invG = 1.0f / _fmaxf(0.01f, gammaValue);
+  r = _powf(_fmaxf(r, 0.0f), invG);
+  g = _powf(_fmaxf(g, 0.0f), invG);
+  b = _powf(_fmaxf(b, 0.0f), invG);
   if (invert) { r = 1.0f - r; g = 1.0f - g; b = 1.0f - b; }
 
   // Threshold

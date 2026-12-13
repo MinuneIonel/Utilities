@@ -14,7 +14,11 @@ const loadFont = () =>
       if (!r.ok) throw new Error("Could not load the Unicode font");
       return r.arrayBuffer();
     })
-    .then((b) => new Uint8Array(b)));
+    .then((b) => new Uint8Array(b))
+    .catch((err) => {
+      font = undefined;
+      throw err;
+    }));
 
 type Progress = (msg: string) => void;
 

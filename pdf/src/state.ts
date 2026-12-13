@@ -136,7 +136,8 @@ function restore(pages: PageItem[]) {
 
 // ---------------------------------------------------------------- plan
 
-const isLatin1 = (s: string) => /^[\x00-\xff]*$/.test(s);
+const normalizeText = (s: string) => s.replace(/\r\n?/g, "\n").replace(/\t/g, "    ");
+const isLatin1 = (s: string) => /^[\n\x20-\x7e\xa0-\xff]*$/.test(s);
 
 /** Texts the plan will draw, to decide whether a Unicode font is needed. */
 export function planTexts(plan: Plan): string[] {
@@ -145,12 +146,21 @@ export function planTexts(plan: Plan): string[] {
   if (plan.watermark) out.push(plan.watermark.text);
   if (plan.pageNumbers) out.push(plan.pageNumbers.format);
   for (const values of Object.values(plan.forms ?? {})) {
-    for (const v of Object.values(values)) if (typeof v === "string") out.push(v);
+    for (const v of Object.values(values)) {
+      if (typeof v === "string") out.push(v);
+      else if (Array.isArray(v)) for (const s of v) if (typeof s === "string") out.push(s);
+    }
+  }
+  for (const f of state.files) {
+    for (const field of f.info.fields) {
+      if (typeof field.value === "string") out.push(field.value);
+      else if (Array.isArray(field.value)) for (const s of field.value) if (typeof s === "string") out.push(s);
+    }
   }
   return out;
 }
 
-export const needsUnicode = (plan: Plan) => planTexts(plan).some((t) => !isLatin1(t));
+export const needsUnicode = (plan: Plan) => planTexts(plan).some((t) => !isLatin1(normalizeText(t)));
 
 export function toPlan(pages = state.pages): { sources: Source[]; plan: Plan } {
   const used = state.files.filter((f) => pages.some((p) => p.file === f.id));
