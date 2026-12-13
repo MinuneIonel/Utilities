@@ -83,11 +83,25 @@ function requestRender() {
   });
 }
 
-function videoLoop() {
-  if (source?.kind === "video" && !paused && source.el.readyState >= 2) render();
-  requestAnimationFrame(videoLoop);
+let rafId = 0;
+function startVideoLoop() {
+  if (rafId) return;
+  const tick = () => {
+    if (source?.kind !== "video" || paused) {
+      rafId = 0;
+      return;
+    }
+    if (source.el.readyState >= 2) render();
+    rafId = requestAnimationFrame(tick);
+  };
+  rafId = requestAnimationFrame(tick);
 }
-requestAnimationFrame(videoLoop);
+function stopVideoLoop() {
+  if (rafId) {
+    cancelAnimationFrame(rafId);
+    rafId = 0;
+  }
+}
 
 // ---------------------------------------------------------------- settings + presets
 
@@ -210,10 +224,13 @@ async function importPresetFile(f: File) {
 // ---------------------------------------------------------------- sources
 
 function stopVideo() {
+  stopVideoLoop();
   if (source?.kind === "video") {
     source.el.pause();
     source.stream?.getTracks().forEach((t) => t.stop());
     if (source.el.src.startsWith("blob:")) URL.revokeObjectURL(source.el.src);
+  } else if (source?.kind === "image" && source.el instanceof ImageBitmap) {
+    source.el.close();
   }
 }
 
@@ -226,6 +243,7 @@ function setSource(s: Source) {
   $("source-info").textContent = `${s.name} · ${s.w}×${s.h}`;
   fit = true;
   if (s.kind === "image") render();
+  else startVideoLoop();
 }
 
 async function loadImageFile(f: Blob, name: string) {
@@ -362,8 +380,13 @@ window.addEventListener("paste", (e) => {
 $("pause").addEventListener("click", () => {
   if (source?.kind !== "video") return;
   paused = !paused;
-  if (paused) source.el.pause();
-  else source.el.play();
+  if (paused) {
+    source.el.pause();
+    stopVideoLoop();
+  } else {
+    source.el.play();
+    startVideoLoop();
+  }
   $("pause").textContent = paused ? "Play" : "Pause";
 });
 

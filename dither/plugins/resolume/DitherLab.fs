@@ -364,12 +364,12 @@ vec3 paletteColor(int p, int i) {
 float dl_luma(vec3 c) { return dot(c, vec3(0.2126, 0.7152, 0.0722)); }
 
 vec3 dl_adjust(vec3 c) {
+  float l = dl_luma(c);
+  c = l + (c - l) * P_SATURATION;
   float k = P_CONTRAST / 100.0;
   float cf = k >= 0.0 ? 1.0 / max(0.01, 1.0 - k) : 1.0 + k;
   c = clamp((c - 0.5) * cf + 0.5 + P_BRIGHTNESS / 100.0, 0.0, 1.0);
-  c = pow(c, vec3(1.0 / P_GAMMA));
-  float l = dl_luma(c);
-  c = l + (c - l) * P_SATURATION;
+  c = pow(max(c, vec3(0.0)), vec3(1.0 / max(0.01, P_GAMMA)));
   if (P_INVERT) c = 1.0 - c;
   return c;
 }

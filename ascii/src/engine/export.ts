@@ -1,5 +1,5 @@
-import type { Grid } from "./convert";
-import type { Settings } from "./settings";
+import type { Grid } from "./convert.ts";
+import type { Settings } from "./settings.ts";
 
 export function toText(g: Grid, glyphs: string[]): string {
   const lines: string[] = [];
@@ -97,7 +97,7 @@ export function toSvg(g: Grid, glyphs: string[], s: Settings, fontFamily: string
   const bg = bgColor === "transparent" ? "" : `<rect width="100%" height="100%" fill="${bgColor}"/>`;
   const fgColor = safeHex(s.fg);
   return `<svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="${H}" viewBox="0 0 ${W} ${H}">
-${bg}<g fill="${fgColor}" font-family="${esc(fontFamily).replace(/"/g, "'")}" font-size="${s.fontSize}"${s.bold ? ' font-weight="bold"' : ""} dominant-baseline="central" xml:space="preserve">
+${bg}<g fill="${fgColor}" font-family="${esc(fontFamily).replace(/"/g, "'")}" font-size="${s.fontSize}"${s.bold ? ' font-weight="bold"' : ""} dominant-baseline="central" xml:space="preserve" style="white-space:pre">
 ${rows.join("\n")}
 </g></svg>
 `;

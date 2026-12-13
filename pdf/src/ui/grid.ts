@@ -6,20 +6,28 @@ import { paintDecorations, paintOverlays } from "../paint";
 import { renderImage, renderPdfPage } from "../render";
 import { changed, checkpoint, fileById, pageSize, state, type PageItem } from "../state";
 
+const MAX_CACHE = 80;
 const cache = new Map<string, Promise<HTMLCanvasElement>>();
 
-/** Render a page (without overlays) at about `width` CSS pixels, cached. */
+/** Render a page (without overlays) at about `width` CSS pixels, cached (LRU). */
 export function pageCanvas(item: PageItem, width: number): Promise<HTMLCanvasElement> {
   const bucket = width <= 200 ? 200 : width <= 400 ? 400 : Math.ceil(width / 400) * 400;
   const key = `${item.file}:${item.page}:${item.rotate}:${bucket}`;
   let hit = cache.get(key);
-  if (!hit) {
-    const file = fileById(item.file)!;
-    hit = file.bitmap
-      ? Promise.resolve(renderImage(file.bitmap, item.rotate, bucket))
-      : renderPdfPage(file.handle!, item.page, item.rotate, bucket);
-    hit.catch(() => cache.delete(key));
+  if (hit) {
+    cache.delete(key);
     cache.set(key, hit);
+    return hit;
+  }
+  const file = fileById(item.file)!;
+  hit = file.bitmap
+    ? Promise.resolve(renderImage(file.bitmap, item.rotate, bucket))
+    : renderPdfPage(file.handle!, item.page, item.rotate, bucket);
+  hit.catch(() => cache.delete(key));
+  cache.set(key, hit);
+  if (cache.size > MAX_CACHE) {
+    const oldest = cache.keys().next().value;
+    if (oldest !== undefined) cache.delete(oldest);
   }
   return hit;
 }

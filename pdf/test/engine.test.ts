@@ -264,4 +264,43 @@ describe("whole-file tools", () => {
     expect(info.pages[0]).toEqual({ width: 600, height: 800, rotation: 0 });
     expect(info.metadata.title).toBe("Scan");
   });
+
+  it("handles CRLF and tabs in text overlays without WinAnsi errors", async () => {
+    const a = await makePdf("A", 1);
+    const out = await build([pdf(a)], {
+      pages: [
+        {
+          source: 0,
+          page: 0,
+          overlays: [{ type: "text", x: 0.1, y: 0.1, text: "Line1\r\n\tLine2", size: 12, color: [0, 0, 0] }],
+        },
+      ],
+    });
+    const texts = await pageTexts(out);
+    expect(texts[0]).toContain("Line1");
+    expect(texts[0]).toContain("Line2");
+  });
+
+  it("flattens PDFs with pre-existing untouched Unicode form fields when given a font", async () => {
+    const raw = await makePdf("F", 1, { form: true });
+    const filled = await build([pdf(raw)], {
+      pages: [{ source: 0, page: 0 }],
+      forms: { 0: { name: "Ștefan" } },
+      font,
+    });
+    const flat = await build([pdf(filled)], {
+      pages: [{ source: 0, page: 0 }],
+      flattenForms: true,
+      font,
+    });
+    expect((await inspect(pdf(flat))).fields).toEqual([]);
+    expect((await pageTexts(flat))[0]).toContain("Ștefan");
+  });
+
+  it("preserves AcroForm fields when compacting", async () => {
+    const a = await makePdf("Form", 1, { form: true });
+    const out = await compact(a);
+    const info = await inspect(pdf(out));
+    expect(info.fields.map((f) => f.name).sort()).toEqual(["agree", "color", "name"]);
+  });
 });

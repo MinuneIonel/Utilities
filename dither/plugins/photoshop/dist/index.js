@@ -970,10 +970,10 @@
 			rgb[i] = Math.round(v / 255 * n) / n * 255;
 		}
 	}
-	/** Film-style grain. Seeded so that still images stay stable between renders. */
-	function grain(rgb, amount, mono, seed) {
+	/** The grain's xorshift sequence, in -0.5..0.5. Shared with the GPU renderer so both add the same noise. */
+	function grainRandom(seed) {
 		let s = seed * 2654435761 >>> 0 || 1;
-		const rand = () => {
+		return () => {
 			s ^= s << 13;
 			s >>>= 0;
 			s ^= s >>> 17;
@@ -981,6 +981,10 @@
 			s >>>= 0;
 			return s / 4294967296 - .5;
 		};
+	}
+	/** Film-style grain. Seeded so that still images stay stable between renders. */
+	function grain(rgb, amount, mono, seed) {
+		const rand = grainRandom(seed);
 		const a = amount * 255;
 		for (let i = 0; i < rgb.length; i += 3) if (mono) {
 			const n = rand() * a;
@@ -1270,7 +1274,7 @@
 			if (!source) return list(p.colors);
 			const count = num(p.extractCount);
 			let fp = `${count}:${source.length}`;
-			for (let i = 0; i < source.length; i += Math.max(4, source.length / 64 & -4)) fp += "," + source[i];
+			for (let i = 0; i + 2 < source.length; i += Math.max(4, source.length / 64 & -4)) fp += `,${source[i]}.${source[i + 1]}.${source[i + 2]}`;
 			let hit = extractCache.get(fp);
 			if (!hit) {
 				hit = extractPalette(source, count).map(([r, g, b]) => "#" + [
@@ -1652,13 +1656,27 @@
 			rgb[i * 3 + 1] = src[i * 4 + 1];
 			rgb[i * 3 + 2] = src[i * 4 + 2];
 		}
+		return {
+			...renderFrom(rgb, src, w, h, recipe.steps, frame),
+			ms: now() - t0
+		};
+	}
+	/**
+	* Runs `steps` over float RGB that earlier steps already worked on (the GPU
+	* renderer hands over here when it reaches a step it can't run), then packs
+	* the result with the source's alpha.
+	*/
+	function renderFrom(rgb, src, w, h, steps, frame = 0, hadDither = false) {
+		const t0 = now();
+		const n = w * h;
 		const ctx = {
 			w,
 			h,
 			frame,
 			source: src
 		};
-		for (const step of recipe.steps) {
+		let dithered = hadDither;
+		for (const step of steps) {
 			if (!step.enabled) continue;
 			const def = stepDef(step.type);
 			if (!def) continue;
@@ -1666,14 +1684,15 @@
 				...defaultParams(step.type),
 				...step.params
 			});
-			if (step.type !== "dither") ctx.indices = void 0;
+			if (step.type === "dither") dithered = true;
+			else ctx.indices = void 0;
 		}
 		const rgba = new Uint8ClampedArray(n * 4);
 		for (let i = 0; i < n; i++) {
 			rgba[i * 4] = rgb[i * 3];
 			rgba[i * 4 + 1] = rgb[i * 3 + 1];
 			rgba[i * 4 + 2] = rgb[i * 3 + 2];
-			rgba[i * 4 + 3] = src[i * 4 + 3] >= 128 ? 255 : 0;
+			rgba[i * 4 + 3] = dithered ? src[i * 4 + 3] >= 128 ? 255 : 0 : src[i * 4 + 3];
 		}
 		return {
 			rgba,
@@ -1682,16 +1701,35 @@
 			ms: now() - t0
 		};
 	}
+	var HEX_COLOR = /^#[0-9a-f]{6}$/i;
+	function sanitizeStepParams(type, raw) {
+		const def = stepDef(type);
+		const src = raw && typeof raw === "object" && !Array.isArray(raw) ? raw : {};
+		const out = {};
+		for (const p of def?.params ?? []) {
+			const v = src[p.key];
+			if (p.kind === "range") {
+				const n = Number(v);
+				out[p.key] = v !== void 0 && Number.isFinite(n) ? Math.max(p.min, Math.min(p.max, n)) : p.default;
+			} else if (p.kind === "toggle") out[p.key] = typeof v === "boolean" ? v : p.default;
+			else if (p.kind === "select") out[p.key] = typeof v === "string" && p.options.some((o) => o.value === v) ? v : p.default;
+			else if (p.kind === "colors") {
+				const list = Array.isArray(v) ? v.filter((c) => typeof c === "string" && HEX_COLOR.test(c.trim())).map((c) => c.trim().toLowerCase()).slice(0, 256) : [];
+				out[p.key] = list.length >= 2 ? list : [...p.default];
+			}
+		}
+		return out;
+	}
 	/** Validates and normalises an imported recipe, dropping unknown steps. */
 	function parseRecipe(json) {
 		const r = json;
 		if (!r || typeof r !== "object" || !Array.isArray(r.steps)) throw new Error("Not a dither recipe");
 		return {
 			version: 1,
-			name: typeof r.name === "string" ? r.name : "Imported",
+			name: typeof r.name === "string" ? r.name.slice(0, 120) : "Imported",
 			pixelSize: Math.max(1, Math.min(32, Number(r.pixelSize) || 1)),
 			steps: r.steps.filter((s) => s && typeof s.type === "string" && stepDef(s.type)).map((s) => ({
-				...newStep(s.type, s.params),
+				...newStep(s.type, sanitizeStepParams(s.type, s.params)),
 				enabled: s.enabled !== false
 			}))
 		};

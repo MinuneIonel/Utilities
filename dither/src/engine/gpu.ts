@@ -532,8 +532,9 @@ export class GpuRenderer {
       }
     }
 
+    const gpuDithered = gpuSteps.some((s) => s.type === "dither");
     if (!rest.length) {
-      ops.push({ pass: "pack", u: { w, h, sw: outW, sh: outH }, img: cur, tmp: other(cur) });
+      ops.push({ pass: "pack", u: { w, h, sw: outW, sh: outH, k: gpuDithered ? 0 : 1 }, img: cur, tmp: other(cur) });
       const out = await this.run(ops, aux.build(), { buffer: "raw", bytes: outW * outH * 4 });
       return { rgba: new Uint8ClampedArray(out), width: outW, height: outH, gpuSteps: gpuSteps.length };
     }
@@ -544,7 +545,7 @@ export class GpuRenderer {
       rgb[i * 3 + 1] = f[i * 4 + 1];
       rgb[i * 3 + 2] = f[i * 4 + 2];
     }
-    const r = renderFrom(rgb, source!, w, h, rest, frame);
+    const r = renderFrom(rgb, source!, w, h, rest, frame, gpuDithered);
     return { rgba: r.rgba, width: w, height: h, gpuSteps: gpuSteps.length };
   }
 

@@ -11,5 +11,5 @@ export * from "./types";
 export { decodeImage } from "./decode";
 export { encodeImage, IMAGE_FORMATS, processImage, transformImage, type ImageResult } from "./image";
 export { probeVideo, processVideo, targetBitrate, VIDEO_CONTAINERS, type RunOptions, type VideoInfo } from "./video";
-export { ffmpegArgs, parseProbe } from "./ffmpeg";
+export { ffmpegArgs, ffmpegProbe, parseProbe } from "./ffmpeg";
 export { cropRGBA, orientRGBA } from "./raster";

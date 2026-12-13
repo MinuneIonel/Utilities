@@ -11,7 +11,7 @@ on:
   push:
     tags: ["toolbox-v*"]
   pull_request:
-    paths: ["toolbox/**", "dither/**", "ascii/**", "diacritics/**", "audio/**", "media/**", "pdf/**", "package-lock.json", ".github/workflows/toolbox-release.yml"]
+    paths: ["toolbox/**", "dither/**", "ascii/**", "diacritics/**", "audio/**", "media/**", "pdf/**", "package.json", "package-lock.json", ".github/workflows/toolbox-release.yml"]
   workflow_dispatch:
     inputs:
       release:
@@ -35,6 +35,9 @@ jobs:
           node-version: 22
           cache: npm
       - run: npm ci
+      - run: npm run typecheck
+      - run: npm run build
+      - run: npm test
       - run: sudo apt-get update && sudo apt-get install -y xvfb
       - run: xvfb-run -a npm run check:all --workspace toolbox
 

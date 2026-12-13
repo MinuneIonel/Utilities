@@ -1,4 +1,4 @@
-import type { RGB } from "./palettes";
+import type { RGB } from "./palettes.ts";
 
 export type DistanceMode = "rgb" | "weighted" | "luma";
 

@@ -8,6 +8,7 @@
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview",
     "typecheck": "tsc --noEmit",
+    "test": "node --experimental-strip-types --test test/*.test.ts",
     "build:photoshop": "vite build --config plugins/photoshop/vite.config.ts",
     "plugins": "node --experimental-strip-types plugins/generate.ts && npm run build:photoshop"
   },
