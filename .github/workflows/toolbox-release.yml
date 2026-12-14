@@ -80,14 +80,20 @@ jobs:
       - name: Build installer
         shell: bash
         env:
-          CSC_LINK: ${{ runner.os == 'Windows' && secrets.WIN_CSC_LINK || secrets.CSC_LINK }}
-          CSC_KEY_PASSWORD: ${{ runner.os == 'Windows' && secrets.WIN_CSC_KEY_PASSWORD || secrets.CSC_KEY_PASSWORD }}
+          MAC_CSC_LINK: ${{ secrets.CSC_LINK }}
+          MAC_CSC_KEY_PASSWORD: ${{ secrets.CSC_KEY_PASSWORD }}
+          WIN_CSC_LINK: ${{ secrets.WIN_CSC_LINK }}
+          WIN_CSC_KEY_PASSWORD: ${{ secrets.WIN_CSC_KEY_PASSWORD }}
           APPLE_ID: ${{ secrets.APPLE_ID }}
           APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
         run: |
-          if [[ "${{ runner.os }}" == "macOS" && -n "$CSC_LINK" ]]; then
+          if [[ "${{ runner.os }}" == "macOS" && -n "$MAC_CSC_LINK" ]]; then
+            export CSC_LINK="$MAC_CSC_LINK" CSC_KEY_PASSWORD="$MAC_CSC_KEY_PASSWORD"
             npm run ${{ matrix.script }} --workspace toolbox -- -c.mac.hardenedRuntime=true -c.mac.identity=null
+          elif [[ "${{ runner.os }}" == "Windows" && -n "$WIN_CSC_LINK" ]]; then
+            export CSC_LINK="$WIN_CSC_LINK" CSC_KEY_PASSWORD="$WIN_CSC_KEY_PASSWORD"
+            npm run ${{ matrix.script }} --workspace toolbox
           else
             npm run ${{ matrix.script }} --workspace toolbox
           fi
