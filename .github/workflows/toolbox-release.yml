@@ -77,7 +77,26 @@ jobs:
           VERSION: ${{ inputs.release || github.ref_name }}
         run: npm pkg set version="${VERSION#toolbox-v}" --workspace toolbox
       - run: npm test --workspace toolbox
-      - run: npm run ${{ matrix.script }} --workspace toolbox
+      - name: Build installer
+        shell: bash
+        env:
+          CSC_LINK: ${{ runner.os == 'Windows' && secrets.WIN_CSC_LINK || secrets.CSC_LINK }}
+          CSC_KEY_PASSWORD: ${{ runner.os == 'Windows' && secrets.WIN_CSC_KEY_PASSWORD || secrets.CSC_KEY_PASSWORD }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          if [[ "${{ runner.os }}" == "macOS" && -n "$CSC_LINK" ]]; then
+            npm run ${{ matrix.script }} --workspace toolbox -- -c.mac.hardenedRuntime=true -c.mac.identity=null
+          else
+            npm run ${{ matrix.script }} --workspace toolbox
+          fi
+      - name: Report artifact sizes
+        shell: bash
+        run: |
+          echo "### Toolbox artifact sizes (${{ matrix.os }})" >> "$GITHUB_STEP_SUMMARY"
+          ls -lh ${{ matrix.files }} | awk '{print "- `" $9 "`: **" $5 "**"}' >> "$GITHUB_STEP_SUMMARY"
+          ls -lh ${{ matrix.files }}
       - uses: actions/upload-artifact@v4
         with:
           name: toolbox-${{ matrix.os }}

@@ -3,7 +3,8 @@ import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
-import { createRecent, graphPathsIn, recentLabel } from "../electron/graph-files.js";
+// @ts-expect-error plain JS module from the main process
+import { createRecent, graphPathsIn, isGraphPath, isMediaPath, mediaPathsIn, recentLabel } from "../electron/graph-files.js";
 
 const tmp = mkdtempSync(path.join(os.tmpdir(), "toolbox-recent-"));
 const abs = (name: string) => path.join(tmp, name);
@@ -41,4 +42,17 @@ test("recent menu labels", () => {
   const home = abs("home");
   assert.equal(recentLabel(path.join(home, "Graphs", "cats.toolbox"), home), `cats.toolbox — ~${path.sep}Graphs`);
   assert.equal(recentLabel(path.join(tmp, "R&D.toolbox")), `R&&D.toolbox — ${tmp}`);
+});
+
+test("mediaPathsIn separates media files from .toolbox graphs and --run invocations", () => {
+  const cwd = abs("here");
+  assert.equal(isGraphPath("demo.toolbox"), true);
+  assert.equal(isGraphPath("photo.png"), false);
+  assert.equal(isMediaPath("photo.HEIC"), true);
+  assert.equal(isMediaPath("clip.mp4"), true);
+  assert.equal(isMediaPath("doc.pdf"), true);
+  assert.equal(isMediaPath("demo.toolbox"), false);
+  const argv = ["/opt/Toolbox/toolbox", ".", "--user-data-dir=/x", "graph.toolbox", "photo.png", "song.mp3"];
+  assert.deepEqual(mediaPathsIn(argv, cwd), [path.join(cwd, "photo.png"), path.join(cwd, "song.mp3")]);
+  assert.deepEqual(mediaPathsIn(["--run", "graph.toolbox", "photo.png"], cwd), []);
 });

@@ -4,7 +4,7 @@ import type { Edge, ReactFlowInstance } from "@xyflow/react";
 import { splitSub } from "../folder-input";
 import { newId, newNode } from "../graphs";
 import { CONVERTERS, REGISTRY } from "../nodes";
-import { bridge, saveFile, type ExistsPolicy } from "../platform";
+import { bridge, rememberOutputBlob, saveFile, type ExistsPolicy } from "../platform";
 import type { RuntimeClient } from "../runtime/client";
 import { canConnect, type outputShapes } from "../runtime/evaluate";
 import type { Graph } from "../runtime/types";
@@ -161,7 +161,11 @@ export function useRender({ flow, client, webcams, graphRef, shapes, nodes, runt
             }
             saved++;
             paths.push(r.path);
-            setOutputs((o) => [{ id: newId("o"), name: r.path.split(/[\\/]/).pop() ?? f.name, bytes: f.size, savedTo: r.path }, ...o].slice(0, 30));
+            const entryId = newId("o");
+            if (!bridge && f.data.in === "memory") {
+              rememberOutputBlob(entryId, new Blob([f.data.bytes as Uint8Array<ArrayBuffer>], { type: f.mime }));
+            }
+            setOutputs((o) => [{ id: entryId, name: r.path.split(/[\\/]/).pop() ?? f.name, bytes: f.size, savedTo: r.path, mime: f.mime }, ...o].slice(0, 30));
           }
           if (!last) continue;
           if (key) savedKeys.current.set(mine, key);

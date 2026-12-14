@@ -2,6 +2,15 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 // @ts-expect-error plain JS module from the main process
 import { isBareFile, isPublicHttpUrl, validateToolArgs } from "../electron/tool-policy.js";
+import {
+  atempoChain,
+  muteVideoArgs,
+  muxAudioArgs,
+  reverseVideoArgs,
+  speedVideoArgs,
+  stillFrameArgs,
+  stripMediaMetadataArgs,
+} from "../src/nodes/video-quick-args.ts";
 
 test("isBareFile accepts plain filenames and rejects paths or traversal", () => {
   assert.equal(isBareFile("in.mp4"), true);
@@ -102,5 +111,25 @@ test("validateToolArgs blocks command execution, arbitrary paths and SSRF payloa
   assert.throws(() => validateToolArgs("ffmpeg", ["-i", "http://127.0.0.1:8080/x", "out.mp4"]), /job folder/);
   assert.throws(() => validateToolArgs("ffmpeg", ["-i", "in.mp4", "/tmp/escape.mp4"]), /job folder/);
   assert.throws(() => validateToolArgs("ffmpeg", ["-i", "in.mp4", "-vf", "movie=/etc/passwd", "out.mp4"]), /filter/);
+  assert.throws(() => validateToolArgs("ffmpeg", ["-stream_loop", "notanumber", "-i", "in.mp4", "out.mp4"]), /stream_loop/);
   assert.throws(() => validateToolArgs("sips", ["-s", "format", "jpeg", "-s", "formatOptions", "92", "/etc/passwd", "--out", "out.jpg"]), /Disallowed/);
+});
+
+test("quick-video, mux-audio, and metadata-stripper ffmpeg args pass validateToolArgs", () => {
+  assert.equal(atempoChain(0.25), "atempo=0.5,atempo=0.5");
+  assert.equal(atempoChain(4), "atempo=2,atempo=2");
+  assert.equal(atempoChain(1.5), "atempo=1.5");
+
+  assert.doesNotThrow(() => validateToolArgs("ffmpeg", muteVideoArgs("in.mp4", "out.mp4")));
+  assert.doesNotThrow(() => validateToolArgs("ffmpeg", speedVideoArgs("in.mp4", "out.mp4", 2, true)));
+  assert.doesNotThrow(() => validateToolArgs("ffmpeg", speedVideoArgs("in.mp4", "out.mp4", 0.25, false)));
+  assert.doesNotThrow(() => validateToolArgs("ffmpeg", reverseVideoArgs("in.mp4", "out.mp4", true)));
+  assert.doesNotThrow(() => validateToolArgs("ffmpeg", stillFrameArgs("in.mp4", "out.png", 12.5)));
+  assert.doesNotThrow(() =>
+    validateToolArgs("ffmpeg", muxAudioArgs("video.mp4", "audio.mp3", "out.mp4", { fit: "loop-audio", mix: "mix", videoHasAudio: true })),
+  );
+  assert.doesNotThrow(() =>
+    validateToolArgs("ffmpeg", muxAudioArgs("video.mp4", "audio.mp3", "out.mp4", { fit: "shortest", mix: "replace", videoHasAudio: false })),
+  );
+  assert.doesNotThrow(() => validateToolArgs("ffmpeg", stripMediaMetadataArgs("in.mp4", "out.mp4")));
 });

@@ -1,21 +1,33 @@
 // Electron main process: one window, native menus, and the file access a
 // browser tab doesn't have. The UI itself is the Vite build in dist/.
-import { BrowserWindow, Menu, app, dialog, ipcMain, net, protocol, session, shell, systemPreferences } from "electron";
-import { existsSync } from "node:fs";
+import { BrowserWindow, ClipboardItem, Menu, app, clipboard, dialog, globalShortcut, ipcMain, nativeImage, net, protocol, session, shell, systemPreferences } from "electron";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { access, copyFile, mkdir, readFile, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { USAGE, commandLinePaths, createRunSaves, findInputs, isRun, parseRunArgs, runAllowList } from "./cli.js";
 import { foldersInGraph, isInside, KIND_EXTS, listFolder, runFileName } from "./folder-list.js";
-import { createRecent, graphPathsIn, recentLabel } from "./graph-files.js";
+import { createRecent, graphPathsIn, isGraphPath, mediaPathsIn, recentLabel } from "./graph-files.js";
 import { consentText, pathsInGraph } from "./local-files.js";
 import { registerModels } from "./models.js";
 import { createPathSet } from "./path-set.js";
 import { serveRange } from "./range.js";
-import { isSafeSaveName, isSafeToOpenPath, numberedOwn, saveAction, saveFoldersInGraph, stripUntrustedSignIn, subFolder } from "./save-policy.js";
+import {
+  MAX_COPY_TEXT_BYTES,
+  copyKindForPath,
+  isAllowedWrittenPath,
+  isSafeSaveName,
+  isSafeToOpenPath,
+  numberedOwn,
+  saveAction,
+  saveFoldersInGraph,
+  stripUntrustedSignIn,
+  subFolder,
+} from "./save-policy.js";
 import { createScratch } from "./scratch.js";
 import { killAllTools, registerTools } from "./tools.js";
+import { createTray } from "./tray.js";
 import { registerUpdater } from "./updater.js";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -87,9 +99,13 @@ function createWindow() {
     webPreferences: { preload: path.join(here, "preload.cjs"), contextIsolation: true, sandbox: true },
   });
   win.loadURL(devUrl ?? "app://toolbox/index.html");
-  // Graph files wait until the page (again, after a reload) says it's listening for them.
+  // Graph files and media drops wait until the page (again, after a reload) says it's listening for them.
   windowListening = false;
-  win.webContents.on("did-start-loading", () => (windowListening = false));
+  mediaListening = false;
+  win.webContents.on("did-start-loading", () => {
+    windowListening = false;
+    mediaListening = false;
+  });
   // A file dropped outside the canvas would otherwise replace the app with that file,
   // losing the graph; links open in the browser instead of a bare window.
   win.webContents.on("will-navigate", (e) => e.preventDefault());
@@ -117,6 +133,7 @@ function buildMenu() {
         { type: "separator" },
         { label: "Save Graph", accelerator: "CmdOrCtrl+S", click: () => send("save") },
         { label: "Save Graph As…", accelerator: "Shift+CmdOrCtrl+S", click: () => send("saveAs") },
+        { label: "Save as Simple Tool…", click: () => send("pinTool") },
         { label: "Close Graph", accelerator: "CmdOrCtrl+W", click: () => send("closeTab") },
         { type: "separator" },
         { label: "Render", accelerator: "CmdOrCtrl+R", click: () => send("render") },
@@ -520,8 +537,49 @@ ipcMain.handle("ask", async (_e, message, detail, buttons) => {
 /** Whether the page is ready for graph files from outside; until then they wait in `waiting`. */
 let windowListening = false;
 let waiting = [];
+/** Whether the page is ready for media files dropped on the Dock/tray or opened via Finder; until then they wait here. */
+let mediaListening = false;
+let waitingMedia = [];
 /** One at a time, so their questions about files don't pile up on top of each other. */
 let opening = Promise.resolve();
+
+function showAndFocus() {
+  if (!win && app.isReady() && !runArgs) createWindow();
+  if (!win) return;
+  if (win.isMinimized()) win.restore();
+  win.show();
+  win.focus();
+}
+
+/** Routes media files or a folder dropped on the Dock/tray or opened via "Open With" into Simple Home. */
+async function openMediaFromOutside(paths) {
+  const clean = paths.filter((p) => typeof p === "string" && p.length > 0).map((p) => path.resolve(p));
+  if (!clean.length) return;
+  const resolvedFiles = [];
+  let folderPath = null;
+  for (const p of clean) {
+    const s = await stat(p).catch(() => null);
+    if (!s) continue;
+    if (s.isDirectory()) {
+      folderPath = p;
+      allowedFolders().add(p);
+      break;
+    }
+    if (s.isFile()) {
+      allowedFiles().add(p);
+      resolvedFiles.push(p);
+    }
+  }
+  const payload = folderPath ? { paths: [folderPath], isDir: true } : resolvedFiles.length ? { paths: resolvedFiles, isDir: false } : null;
+  if (!payload) return;
+  if (!win || !mediaListening) {
+    waitingMedia.push(payload);
+    if (app.isReady() && !win && !runArgs) createWindow();
+    return;
+  }
+  showAndFocus();
+  win.webContents.send("open-media-files", payload);
+}
 
 /** Opens a graph file in a tab: from Open Recent, a double-click in the Finder or Explorer, or the command line. */
 function openFromOutside(p) {
@@ -550,10 +608,21 @@ ipcMain.handle("open-file-ready", () => {
   for (const p of list) openFromOutside(p);
 });
 
+ipcMain.handle("open-media-ready", () => {
+  mediaListening = true;
+  const list = waitingMedia;
+  waitingMedia = [];
+  for (const payload of list) {
+    showAndFocus();
+    win?.webContents.send("open-media-files", payload);
+  }
+});
+
 // macOS hands over files opened with Toolbox (a double-click, or dropped on the Dock icon) this way, even before the app is ready.
 app.on("open-file", (e, p) => {
   e.preventDefault();
-  openFromOutside(p);
+  if (isGraphPath(p)) openFromOutside(p);
+  else void openMediaFromOutside([p]);
 });
 
 // Windows and Linux start a second Toolbox with the file's path; it quits at once and the path arrives here.
@@ -563,6 +632,101 @@ app.on("second-instance", (_e, argv, cwd) => {
     win.focus();
   }
   for (const p of graphPathsIn(argv.slice(1), cwd)) openFromOutside(p);
+  const media = mediaPathsIn(argv.slice(1), cwd);
+  if (media.length) void openMediaFromOutside(media);
+});
+
+// ------------------------------------------------------------ Desktop prefs, Tray & opt-in Global Shortcut
+
+const DEFAULT_SHORTCUT = "CommandOrControl+Shift+Space";
+const DEFAULT_PREFS = { quickLaunchShortcut: "", showTray: true };
+let desktopPrefs = null;
+let trayHandle = null;
+/** Top 5 recent Simple View tools mirrored into the system tray menu. */
+let recentTools = [];
+
+function prefsFile() {
+  return path.join(app.getPath("userData"), "prefs.json");
+}
+
+function readDesktopPrefs() {
+  if (desktopPrefs) return desktopPrefs;
+  try {
+    const raw = JSON.parse(readFileSync(prefsFile(), "utf8"));
+    desktopPrefs = {
+      quickLaunchShortcut: typeof raw?.quickLaunchShortcut === "string" ? raw.quickLaunchShortcut : "",
+      showTray: typeof raw?.showTray === "boolean" ? raw.showTray : true,
+    };
+  } catch {
+    desktopPrefs = { ...DEFAULT_PREFS };
+  }
+  return desktopPrefs;
+}
+
+function writeDesktopPrefs(patch) {
+  const cur = readDesktopPrefs();
+  desktopPrefs = {
+    quickLaunchShortcut: typeof patch?.quickLaunchShortcut === "string" ? patch.quickLaunchShortcut : cur.quickLaunchShortcut,
+    showTray: typeof patch?.showTray === "boolean" ? patch.showTray : cur.showTray,
+  };
+  try {
+    writeFileSync(prefsFile(), JSON.stringify(desktopPrefs, null, 2), "utf8");
+  } catch {
+    /* ignore */
+  }
+  applyDesktopPrefs();
+  return desktopPrefs;
+}
+
+function applyDesktopPrefs() {
+  if (runArgs || !app.isReady()) return;
+  const prefs = readDesktopPrefs();
+  try {
+    globalShortcut.unregisterAll();
+    if (prefs.quickLaunchShortcut) {
+      globalShortcut.register(prefs.quickLaunchShortcut, () => {
+        showAndFocus();
+        send("quickLaunch");
+      });
+    }
+  } catch {
+    /* shortcut may be invalid or unavailable in headless CI */
+  }
+  if (prefs.showTray && !trayHandle) {
+    const iconName = process.platform === "darwin" ? "trayTemplate.png" : "icon.png";
+    trayHandle = createTray({
+      iconPath: path.resolve(here, "../build", iconName),
+      onShow: () => showAndFocus(),
+      onDropFiles: (files) => void openMediaFromOutside(files),
+      getPrefs: readDesktopPrefs,
+      getRecentTools: () => recentTools,
+      onOpenTool: (id) => {
+        showAndFocus();
+        win?.webContents.send("open-tool", String(id));
+      },
+      onToggleShortcut: () => {
+        const cur = readDesktopPrefs();
+        writeDesktopPrefs({ quickLaunchShortcut: cur.quickLaunchShortcut ? "" : DEFAULT_SHORTCUT });
+      },
+      onQuit: () => app.quit(),
+    });
+  } else if (!prefs.showTray && trayHandle) {
+    trayHandle.destroy();
+    trayHandle = null;
+  } else {
+    trayHandle?.refreshMenu();
+  }
+}
+
+ipcMain.handle("get-prefs", () => readDesktopPrefs());
+ipcMain.handle("set-prefs", (_e, patch) => writeDesktopPrefs(patch));
+ipcMain.on("set-recent-tools", (_e, list) => {
+  if (!Array.isArray(list)) return;
+  recentTools = list
+    .filter((x) => x && typeof x.id === "string" && typeof x.title === "string" && x.id.length > 0 && x.title.length > 0)
+    .slice(0, 5)
+    .map((x) => ({ id: x.id.slice(0, 80), title: x.title.slice(0, 80) }));
+  trayHandle?.refreshMenu();
 });
 
 // shell.openPath runs whatever it's given, so only files Toolbox wrote.
@@ -573,6 +737,54 @@ ipcMain.handle("open-path", async (_e, p) => {
   if (!writtenFiles().has(p)) return "Toolbox didn't write that file";
   if (!isSafeToOpenPath(p)) return "Toolbox won't run executable files; use Show in folder instead";
   return shell.openPath(p);
+});
+
+// Copy a Toolbox-written image or text output straight to the system clipboard.
+ipcMain.handle("copy-output", async (_e, p) => {
+  if (!isAllowedWrittenPath(p, (x) => writtenFiles().has(x))) throw new Error("Toolbox didn't write that file");
+  const resolved = path.resolve(p);
+  if (!existsSync(resolved)) throw new Error("File no longer exists");
+  const kind = copyKindForPath(resolved);
+  if (kind === "image") {
+    const img = nativeImage.createFromPath(resolved);
+    if (img.isEmpty()) throw new Error("Couldn't read image for clipboard");
+    if (typeof clipboard.writeImage === "function") {
+      clipboard.writeImage(img);
+    } else {
+      await clipboard.write([new ClipboardItem({ "image/png": new Blob([img.toPNG()], { type: "image/png" }) })]);
+    }
+    return { kind: "image" };
+  }
+  if (kind === "text") {
+    const s = await stat(resolved);
+    if (s.size > MAX_COPY_TEXT_BYTES) throw new Error("Text file is too large to copy");
+    await clipboard.writeText(await readFile(resolved, "utf8"));
+    return { kind: "text" };
+  }
+  throw new Error("Only image and text outputs can be copied");
+});
+
+// Native OS drag-out of a Toolbox-written output file into Figma, Premiere, Finder, etc.
+ipcMain.on("start-drag", async (e, p) => {
+  if (!isAllowedWrittenPath(p, (x) => writtenFiles().has(x))) return;
+  const resolved = path.resolve(p);
+  if (!existsSync(resolved)) return;
+  let icon;
+  try {
+    if (copyKindForPath(resolved) === "image") {
+      const img = nativeImage.createFromPath(resolved);
+      if (!img.isEmpty()) icon = img.resize({ width: 64 });
+    }
+    if (!icon || icon.isEmpty()) icon = await app.getFileIcon(resolved, { size: "normal" });
+  } catch {
+    icon = nativeImage.createEmpty();
+  }
+  if (icon && !icon.isEmpty()) {
+    e.sender.startDrag({ file: resolved, icon });
+  } else {
+    const fallback = nativeImage.createFromPath(path.resolve(here, "../build/icon.png")).resize({ width: 48 });
+    e.sender.startDrag({ file: resolved, icon: fallback });
+  }
 });
 
 /** Edit menu commands for text fields, which the window hands back when one has focus. */
@@ -632,6 +844,13 @@ async function serveApp(req) {
 
 /** Saves now what the app remembers, kills running tools, and removes the scratch folder. */
 function cleanUp() {
+  try {
+    globalShortcut.unregisterAll();
+  } catch {
+    /* ignore */
+  }
+  trayHandle?.destroy();
+  trayHandle = null;
   killAllTools();
   written?.flush();
   allowed?.flush();
@@ -730,8 +949,11 @@ app.whenReady().then(() => {
   protocol.handle("app", serveApp);
   buildMenu();
   createWindow();
-  // A graph file Toolbox was started with (Windows and Linux).
+  applyDesktopPrefs();
+  // Graph or media files Toolbox was started with (Windows and Linux).
   for (const p of graphPathsIn(process.argv.slice(1), process.cwd())) openFromOutside(p);
+  const startMedia = mediaPathsIn(process.argv.slice(1), process.cwd());
+  if (startMedia.length) void openMediaFromOutside(startMedia);
   app.on("activate", () => {
     if (!win) createWindow();
   });

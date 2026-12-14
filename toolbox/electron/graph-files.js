@@ -60,6 +60,24 @@ export function graphPathsIn(argv, cwd) {
   return argv.filter((a) => typeof a === "string" && !a.startsWith("-") && /\.toolbox$/i.test(a)).map((a) => path.resolve(cwd, a));
 }
 
+const MEDIA_OPEN_EXT = /\.(png|jpe?g|webp|avif|gif|heic|heif|bmp|tiff?|mp4|m4v|mov|webm|mkv|avi|mp3|wav|flac|m4a|ogg|opus|aac|pdf|txt|md|csv|srt)$/i;
+
+/** Whether a file path opened from Finder/Explorer/Dock is a Toolbox graph file. */
+export function isGraphPath(p) {
+  return typeof p === "string" && /\.toolbox$/i.test(p);
+}
+
+/** Whether a file path opened from Finder/Explorer/Dock is a supported media/document file. */
+export function isMediaPath(p) {
+  return typeof p === "string" && MEDIA_OPEN_EXT.test(p);
+}
+
+/** Non-.toolbox media files passed on the command line (e.g. Explorer "Open With"). */
+export function mediaPathsIn(argv, cwd) {
+  if (argv.some((a) => a === "--run" || (typeof a === "string" && a.startsWith("--run=")))) return [];
+  return argv.filter((a) => typeof a === "string" && !a.startsWith("-") && isMediaPath(a)).map((a) => path.resolve(cwd, a));
+}
+
 /** How a recent file is listed in the menu: its name, then the folder it's in (with ~ for the home folder). */
 export function recentLabel(p, home = "") {
   const dir = path.dirname(p);

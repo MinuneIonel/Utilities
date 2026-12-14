@@ -14,13 +14,17 @@ export interface ImageValue {
   data: Uint8ClampedArray;
   /** Size relative to the full-size render: below 1 for downscaled preview frames. */
   scale?: number;
+  /** Original uploaded image Blob (set on input.file so metadata/EXIF nodes can inspect or strip losslessly). */
+  origin?: Blob;
+  /** Original filename when available. */
+  name?: string;
 }
 
 export interface TextValue {
   kind: "text";
   text: string;
   /** What the text is, so a Save node can pick the extension. Plain when absent. */
-  format?: "plain" | "html" | "ansi" | "svg" | "json";
+  format?: "plain" | "html" | "ansi" | "svg" | "json" | "css";
   /** The file name Save gives it when its own is left empty, without the extension ("text" when absent). */
   name?: string;
 }
@@ -149,6 +153,8 @@ export interface DocumentValue {
   pageCount: number;
   /** What the node's card says about it instead of its page count ("8 PDFs in Invoices"). */
   about?: string;
+  /** Every document in a multi-PDF input (this document is the previewed one). */
+  batch?: DocumentValue[];
 }
 
 /** One whole file of an EachValue, opened only when its turn comes. */

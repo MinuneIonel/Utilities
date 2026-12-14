@@ -8,8 +8,9 @@
   "scripts": {
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
+    "build:desktop": "tsc --noEmit && vite build --mode desktop",
     "typecheck": "tsc --noEmit",
-    "start": "vite build && electron .",
+    "start": "vite build --mode desktop && electron .",
     "test": "node --experimental-strip-types --test test/*.test.ts",
     "check:gpu": "node test/gpu/run.mjs",
     "check:encode": "npm run build && node test/e2e/encode.mjs",
@@ -18,11 +19,11 @@
     "check:analyze": "npm run build && node test/e2e/analyze.mjs",
     "check:alpha": "npm run build && node test/e2e/alpha.mjs",
     "check:removebg": "npm run build && node test/e2e/removebg.mjs",
-    "dist": "tsc --noEmit && vite build && electron-builder --mac dmg --arm64 --publish never",
-    "dist:mac-x64": "tsc --noEmit && vite build && electron-builder --mac dmg --x64 --publish never",
-    "pack": "vite build && electron-builder --dir",
-    "dist:win": "tsc --noEmit && vite build && electron-builder --win nsis --x64 --publish never",
-    "dist:linux": "tsc --noEmit && vite build && electron-builder --linux AppImage --x64 --publish never",
+    "dist": "tsc --noEmit && vite build --mode desktop && electron-builder --mac dmg --arm64 --publish never",
+    "dist:mac-x64": "tsc --noEmit && vite build --mode desktop && electron-builder --mac dmg --x64 --publish never",
+    "pack": "vite build --mode desktop && electron-builder --dir",
+    "dist:win": "tsc --noEmit && vite build --mode desktop && electron-builder --win nsis --x64 --publish never",
+    "dist:linux": "tsc --noEmit && vite build --mode desktop && electron-builder --linux AppImage --x64 --publish never",
     "check:presets": "npm run build && node test/e2e/presets.mjs",
     "check:audit": "npm run build && node test/e2e/audit.mjs",
     "check:save": "npm run build && node test/e2e/save.mjs",
@@ -78,6 +79,8 @@
     "files": [
       "dist/**",
       "electron/**",
+      "build/trayTemplate*.png",
+      "build/icon.png",
       "package.json"
     ],
     "npmRebuild": false,
@@ -112,7 +115,9 @@
           "to": "ffmpeg"
         }
       ],
-      "hardenedRuntime": false
+      "hardenedRuntime": false,
+      "entitlements": "build/entitlements.mac.plist",
+      "entitlementsInherit": "build/entitlements.mac.plist"
     },
     "dmg": {
       "title": "Toolbox"

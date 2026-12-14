@@ -32,10 +32,23 @@ interface ToolboxBridge {
   saveGraphTo(path: string, text: string): Promise<void>;
   /** Graph files opened from outside the window: Open Recent, a double-click in the Finder or Explorer. */
   onOpenFile(handler: (file: GraphFile) => void): void;
+  /** Media files or folders opened via Finder "Open With" or dropped on the macOS Dock / menu bar icon. */
+  onOpenMediaFiles?(handler: (payload: { paths: string[]; isDir: boolean }) => void): () => void;
+  /** Desktop OS integration preferences (tray icon, opt-in global shortcut). */
+  getPrefs?(): Promise<DesktopPrefs>;
+  setPrefs?(patch: Partial<DesktopPrefs>): Promise<DesktopPrefs>;
+  /** Updates the top 5 recent tools shown in the system tray menu. */
+  setRecentTools?(tools: { id: string; title: string }[]): void;
+  /** Opens a specific Simple View workflow picked from the system tray menu. */
+  onOpenTool?(handler: (id: string) => void): () => void;
   /** A question in a system dialog; resolves with the index of the button pressed (the last one is Cancel). */
   ask(message: string, detail: string, buttons: string[]): Promise<number>;
   reveal(path: string): Promise<void>;
   openPath(path: string): Promise<string>;
+  /** Copies a Toolbox-written image or text file straight to the system clipboard. */
+  copyOutput(path: string): Promise<{ kind: "image" | "text" }>;
+  /** Starts a native OS drag-out of a Toolbox-written output file. */
+  startDrag(path: string): void;
   /** Runs an Edit menu command in the focused text field. */
   editText(command: string): Promise<void>;
   /** A newer Toolbox on GitHub, if there is one. Offline it says there isn't, unless `strict`, which rejects. */
@@ -68,6 +81,11 @@ interface ToolboxBridge {
   headlessLog(line: string): void;
   /** The run is over; the main process prints the result and exits. */
   headlessDone(result: RunResult): void;
+}
+
+export interface DesktopPrefs {
+  quickLaunchShortcut: string;
+  showTray: boolean;
 }
 
 /** A graph file's text, its file name, and (desktop app) where it is. */
@@ -196,4 +214,64 @@ export function openGraphFile(): Promise<GraphFile | null> {
     };
     input.click();
   });
+}
+
+const COPY_IMG_RE = /\.(png|jpe?g|webp)$/i;
+const COPY_TXT_RE = /\.(txt|json|svg|md|csv|css|html)$/i;
+
+/** Whether a saved output can be copied to the clipboard. */
+export function copyKindForName(nameOrPath: string): "image" | "text" | null {
+  if (COPY_IMG_RE.test(nameOrPath)) return "image";
+  if (COPY_TXT_RE.test(nameOrPath)) return "text";
+  return null;
+}
+
+/** Browser-mode cache of recent output blobs (keyed by OutputEntry.id) so Copy works without disk paths. */
+const outputBlobs = new Map<string, Blob>();
+
+export function rememberOutputBlob(id: string, blob: Blob) {
+  outputBlobs.set(id, blob);
+  if (outputBlobs.size > 30) {
+    const oldest = outputBlobs.keys().next().value;
+    if (oldest) outputBlobs.delete(oldest);
+  }
+}
+
+/** Copies a saved output (image or text) to the clipboard on desktop or browser. */
+export async function copyOutputItem(entry: { id: string; name: string; savedTo: string }): Promise<boolean> {
+  if (bridge) {
+    await bridge.copyOutput(entry.savedTo);
+    return true;
+  }
+  const blob = outputBlobs.get(entry.id);
+  const kind = copyKindForName(entry.name);
+  if (!blob || !kind || !navigator.clipboard) return false;
+  if (kind === "text") {
+    await navigator.clipboard.writeText(await blob.text());
+    return true;
+  }
+  if (typeof ClipboardItem === "undefined") return false;
+  // Browsers reliably accept image/png in ClipboardItem; transcode non-PNG images via canvas.
+  let pngBlob = blob;
+  if (blob.type !== "image/png") {
+    const bmp = await createImageBitmap(blob);
+    try {
+      const c = document.createElement("canvas");
+      c.width = bmp.width;
+      c.height = bmp.height;
+      c.getContext("2d")?.drawImage(bmp, 0, 0);
+      pngBlob = await new Promise<Blob>((res, rej) => c.toBlob((b) => (b ? res(b) : rej(new Error("Couldn't copy image"))), "image/png"));
+    } finally {
+      bmp.close();
+    }
+  }
+  await navigator.clipboard.write([new ClipboardItem({ "image/png": pngBlob })]);
+  return true;
+}
+
+/** Copies plain text to the clipboard. */
+export async function copyPlainText(text: string): Promise<boolean> {
+  if (!navigator.clipboard?.writeText) return false;
+  await navigator.clipboard.writeText(text);
+  return true;
 }

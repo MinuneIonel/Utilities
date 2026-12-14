@@ -115,6 +115,7 @@ const FFMPEG_VALUE_FLAGS = new Set([
   "-cpu-used",
   "-auto-alt-ref",
   "-loop",
+  "-stream_loop",
   "-vframes",
   "-frames:v",
 ]);
@@ -205,6 +206,8 @@ export function validateToolArgs(tool, args) {
         if (FFMPEG_BLOCKED_FORMATS.has(val.toLowerCase())) throw new Error(`Disallowed ffmpeg format ${val}`);
       } else if (a === "-af" || a === "-vf" || a === "-filter_complex") {
         if (FFMPEG_BLOCKED_FILTERS.test(val)) throw new Error("Disallowed ffmpeg filter");
+      } else if (a === "-stream_loop") {
+        if (!/^-?\d{1,4}$/.test(val)) throw new Error("Disallowed ffmpeg -stream_loop value");
       }
       i += 1;
     }

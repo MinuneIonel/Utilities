@@ -22,9 +22,26 @@ contextBridge.exposeInMainWorld("toolbox", {
     ipcRenderer.on("open-file", (_e, file) => handler(file));
     void ipcRenderer.invoke("open-file-ready");
   },
+  /** Media files or folders dropped on the Dock/menu bar icon or opened via Finder/Explorer. */
+  onOpenMediaFiles: (handler) => {
+    const fn = (_e, payload) => handler(payload);
+    ipcRenderer.on("open-media-files", fn);
+    void ipcRenderer.invoke("open-media-ready");
+    return () => ipcRenderer.removeListener("open-media-files", fn);
+  },
+  getPrefs: () => ipcRenderer.invoke("get-prefs"),
+  setPrefs: (patch) => ipcRenderer.invoke("set-prefs", patch),
+  setRecentTools: (tools) => ipcRenderer.send("set-recent-tools", tools),
+  onOpenTool: (handler) => {
+    const fn = (_e, id) => handler(id);
+    ipcRenderer.on("open-tool", fn);
+    return () => ipcRenderer.removeListener("open-tool", fn);
+  },
   ask: (message, detail, buttons) => ipcRenderer.invoke("ask", message, detail, buttons),
   reveal: (p) => ipcRenderer.invoke("reveal", p),
   openPath: (p) => ipcRenderer.invoke("open-path", p),
+  copyOutput: (p) => ipcRenderer.invoke("copy-output", p),
+  startDrag: (p) => ipcRenderer.send("start-drag", p),
   editText: (command) => ipcRenderer.invoke("edit-text", command),
   checkUpdate: (strict) => ipcRenderer.invoke("check-update", strict),
   downloadUpdate: () => ipcRenderer.invoke("update-download"),

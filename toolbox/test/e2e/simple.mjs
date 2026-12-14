@@ -4,6 +4,7 @@
 // files) on the canvas. Every workflow's form fits its graph and never says "Render" or "node";
 // settings come back after a restart; typing a link downloads nothing; and a profile that already
 // has an autosaved graph opens in Graph view.
+import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import os from "node:os";
@@ -11,6 +12,7 @@ import path from "node:path";
 
 const require = createRequire(import.meta.url);
 const { _electron } = require("playwright-core");
+const ffmpeg = require("ffmpeg-static");
 const jsQR = require("jsqr");
 const appDir = path.resolve(import.meta.dirname, "../..");
 const tmp = mkdtempSync(path.join(os.tmpdir(), "toolbox-simple-"));
@@ -164,7 +166,12 @@ try {
   await win.waitForSelector(".simple-saved li", { timeout: 15000 }).catch(() => undefined);
   const saved = await win.evaluate(() => [...document.querySelectorAll(".simple-saved li .name")].map((e) => e.textContent));
   check("Compress an image writes a JPEG into the folder", jpg, ls().join(", "));
-  check("…and lists it with Show in folder and Open", saved.length === 1 && ls().includes(saved[0]) && (await win.isVisible('.simple-saved button:has-text("Show in folder")')), saved.join(", "));
+  check("…and lists it with Show in folder, Open, Copy and size delta", saved.length === 1 && ls().includes(saved[0]) && (await win.isVisible('.simple-saved button:has-text("Show in folder")')) && (await win.isVisible('.simple-saved button:has-text("Copy")')) && (await win.isVisible(".simple-saved .size-delta")), saved.join(", "));
+  // Phase 2: Copy output writes the image to the system clipboard.
+  await app.evaluate(({ clipboard }) => clipboard.clear());
+  await win.click('.simple-saved button:has-text("Copy")');
+  const copiedImg = await waitFor(win, () => app.evaluate(({ clipboard }) => clipboard.has("image/png")), 20);
+  check("…and clicking Copy puts the image on the system clipboard", copiedImg);
   check("…without the word Render or node anywhere on the way", !(await jargon(win)), await jargon(win));
 
   let g = await openAsGraph(win);
@@ -263,8 +270,73 @@ try {
   const shown = await waitFor(win, async () => win.isVisible(".canvas"), 20);
   const tab = await win.evaluate(() => document.querySelector(".tabstrip .tab.active .tab-name")?.textContent ?? "");
   check("a graph file opened from outside switches to Graph view, in its own tab", shown && tab === "from-outside", tab);
-  await win.click('.app .mode-switch button:has-text("Simple")');
-  await win.waitForSelector(".simple:not([hidden])");
+
+  // Phase 4: Pinning a Graph View pipeline creates a custom Simple tool that survives reload.
+  // Switch back to the first tab (starter graph: Image file -> Dither -> Save) and pin it.
+  await win.click('.tabstrip .tab:first-child');
+  await win.click('.topbar button.pin-tool');
+  await win.waitForSelector('.modal-card');
+  await win.fill('.modal-card input[type="text"]', 'My Dither Shortcut');
+  await win.click('.modal-card button.primary');
+  await win.waitForSelector('.modal-card', { state: "detached" });
+  await toSimple(win);
+  await backHome(win);
+  await win.reload();
+  await win.waitForSelector(".simple-home");
+  const customTileVisible = await win.isVisible('.simple-tile:has-text("My Dither Shortcut")');
+  check("Phase 4: pinned custom tool survives reload on Simple Home", customTileVisible);
+  if (customTileVisible) {
+    await win.click('.simple-tile:has-text("My Dither Shortcut")');
+    await win.waitForSelector(".simple-form");
+    check("…and opens cleanly with zero jargon", !(await jargon(win)), await jargon(win));
+    await backHome(win);
+  }
+
+  // Phase 1 & 5: Universal Drop Banner stages an image, filters matching tools, and preloads Extract palette.
+  await win.setInputFiles('.simple-universal-drop input[type="file"]', photo);
+  await win.waitForSelector(".simple-staged-chip");
+  const filteredHasPalette = await win.isVisible('.simple-tile[data-workflow="extract-palette"]');
+  const filteredExcludesDownload = !(await win.isVisible('.simple-tile[data-workflow="download-video"]'));
+  check("Phase 1: Universal drop filters matching image tools", filteredHasPalette && filteredExcludesDownload);
+  await pickTile(win, "extract-palette");
+  const paletteReady = await waitFor(win, () => win.isVisible(".simple-preview-text"), 40);
+  const paletteText = paletteReady ? await win.textContent(".simple-preview-text") : "";
+  check("Phase 5: Extract palette preloads dropped image and shows CSS color tokens", paletteReady && /--color-1: #/.test(paletteText ?? ""), paletteText?.slice(0, 80) ?? "");
+  await backHome(win);
+
+  // Phase 3: Visual Timeline renders inside Simple View for trim-video.
+  const clip = path.join(tmp, "sample.mp4");
+  execFileSync(ffmpeg, ["-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=size=160x120:rate=10", "-t", "2", "-pix_fmt", "yuv420p", clip]);
+  await pickTile(win, "trim-video");
+  await win.setInputFiles('.simple-form input[type="file"]', clip);
+  const tlVisible = await waitFor(win, () => win.isVisible('.simple-timeline-wrap .timeline .tl-strip[data-duration]'), 60);
+  check("Phase 3: Visual Timeline renders inside Simple View for trim-video", tlVisible);
+  await backHome(win);
+
+  // Phase 3: Interactive CropOverlay + aspect ratio presets in resize-crop-image.
+  await pickTile(win, "resize-crop-image");
+  await win.setInputFiles('.simple-form input[type="file"]', photo);
+  const cropReady = await waitFor(win, () => win.isVisible(".crop-widget .crop-box"), 40);
+  if (cropReady) await win.click('.crop-presets button:has-text("1:1")');
+  const cropMeta = cropReady ? await win.textContent(".crop-meta") : "";
+  check("Phase 3: CropOverlay shows aspect presets and updates crop percentage", cropReady && /Crop: \d+% × 100%/.test(cropMeta ?? ""), cropMeta ?? "");
+  await backHome(win);
+
+  // Phase 5: Inspect & strip metadata shows live metadata report and writes a clean copy.
+  await pickTile(win, "inspect-strip-metadata");
+  await win.setInputFiles('.simple-form input[type="file"]', photo);
+  const metaReady = await waitFor(win, () => win.isVisible(".simple-preview-text"), 40);
+  const metaText = metaReady ? await win.textContent(".simple-preview-text") : "";
+  check("Phase 5: Inspect & strip metadata previews image format & dimensions", metaReady && /Format: PNG/.test(metaText ?? "") && /640 × 480/.test(metaText ?? ""), metaText ?? "");
+  await pressAction(win);
+  const cleanSaved = await waitFor(win, async () => ls().some((f) => f.includes("-clean.png")), 60);
+  check("…and Strip metadata saves a losslessly cleaned file", cleanSaved, ls().join(", "));
+  await backHome(win);
+
+  // Phase 6: OS open-file with a media file routes to Simple Home with Universal Drop staged.
+  await app.evaluate(({ app: a }, f) => a.emit("open-file", { preventDefault() {} }, f), photo);
+  const routed = await waitFor(win, () => win.isVisible(".simple-staged-chip"), 30);
+  check("Phase 6: OS open-file media routes to Simple Home staged drop bar", routed);
 
   check("no save dialog was ever opened", (await app.evaluate(() => globalThis.saveDialogs)) === 0);
   check("no errors in the console", errors.length === 0, errors.join("\n     "));

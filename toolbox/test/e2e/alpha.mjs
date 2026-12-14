@@ -28,7 +28,7 @@ function frames(file, decoder) {
 }
 const at = (f, x, y) => [...f.subarray((y * W + x) * 4, (y * W + x) * 4 + 4)];
 
-const app = await _electron.launch({ executablePath: require("electron"), args: [appDir, ...(process.platform === "linux" ? ["--no-sandbox"] : [])] });
+const app = await _electron.launch({ executablePath: require("electron"), args: [appDir, `--user-data-dir=${path.join(tmp, "profile")}`, ...(process.platform === "linux" ? ["--no-sandbox"] : [])] });
 const problems = [];
 try {
   // Two frames: a soft disc, then a square, on a fully transparent background that hides white.

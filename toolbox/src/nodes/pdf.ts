@@ -78,14 +78,39 @@ export const pdfInput: NodeDef = {
   },
 };
 
+export const pdfsInput: NodeDef = {
+  type: "input.pdfs",
+  title: "Several PDFs",
+  category: "input",
+  description: "Several PDFs at once, in order. Wire to Merge PDFs to join them into one document.",
+  inputs: [],
+  outputs: [{ key: "document", label: "Documents", type: "document" }],
+  params: [{ key: "at", label: "Preview PDF", kind: "number", min: 1, max: 500, step: 1, pick: true }],
+  defaults: () => ({ assetIds: [], names: [], at: 1 }),
+  facts: (p) => (Array.isArray(p.names) && p.names.length ? { items: p.names.map((n, i) => String(n || `document-${i + 1}.pdf`)) } : undefined),
+  kind: "frame",
+  previewParams: ["at"],
+  async run(_inputs, params, ctx) {
+    const ids = Array.isArray(params.assetIds) ? params.assetIds.map(String) : [];
+    const names = Array.isArray(params.names) ? params.names.map(String) : [];
+    const found = ids.map((id, i) => ({ blob: ctx.assets.get(id), name: names[i] || `document-${i + 1}.pdf` })).filter((x): x is { blob: Blob; name: string } => !!x.blob);
+    if (!found.length) throw new Error("Choose or drop PDFs");
+    const docs = await Promise.all(found.map(async (f) => documentOf(f.name, new Uint8Array(await f.blob.arrayBuffer()))));
+    const idx = Math.min(docs.length, Math.max(1, Math.floor(num(params.at, 1)))) - 1;
+    const pages = docs.reduce((n, d) => n + d.pageCount, 0);
+    const about = `${docs.length} PDF${docs.length === 1 ? "" : "s"} · ${pages} page${pages === 1 ? "" : "s"}`;
+    return { document: { ...docs[idx], batch: docs, about } };
+  },
+};
+
 export const pdfMerge: NodeDef = {
   type: "pdf.merge",
   title: "Merge PDFs",
   category: "pdf",
-  description: "Joins documents in order: A, then B, then C and D if connected.",
+  description: "Joins documents in order: A (or Several PDFs), then B, then C and D if connected.",
   inputs: [
     { key: "a", label: "A", type: "document" },
-    { key: "b", label: "B", type: "document" },
+    { key: "b", label: "B", type: "document", optional: true },
     { key: "c", label: "C", type: "document", optional: true },
     { key: "d", label: "D", type: "document", optional: true },
   ],
@@ -94,7 +119,11 @@ export const pdfMerge: NodeDef = {
   defaults: () => ({ name: "merged" }),
   kind: "frame",
   async run(inputs, params) {
-    const docs = ["a", "b", "c", "d"].map((k) => inputs[k] as DocumentValue | undefined).filter((d): d is DocumentValue => !!d);
+    const docs = ["a", "b", "c", "d"].flatMap((k) => {
+      const d = inputs[k] as DocumentValue | undefined;
+      return d ? (d.batch ?? [d]) : [];
+    });
+    if (!docs.length) throw new Error("Drop PDFs to merge");
     const sources: Source[] = docs.map((d) => ({ kind: "pdf", bytes: d.bytes }));
     const bytes = await (await engine()).build(sources, { pages: allPages(docs) });
     return { document: { kind: "document", name: `${cleanName(params.name, "merged")}.pdf`, bytes, pageCount: allPages(docs).length } };

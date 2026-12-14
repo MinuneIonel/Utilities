@@ -1,13 +1,18 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
+  availableInputModes,
   formProblems,
   inputProblem,
   previewNode,
+  readPrefs,
   readSettings,
+  recordRecent,
   settingsOf,
   settingsPatches,
   startMode,
+  toggleHide,
+  togglePin,
   validValue,
   type FormNodeDef,
   type WorkflowForm,
@@ -184,4 +189,44 @@ test("mutually exclusive fields only count those visible at the same time", () =
     topic: "video",
   };
   assert.deepEqual(formProblems(form, ["input.file", "media.split", "output.save-file"], defs), []);
+});
+
+test("unified input variants validate and respect desktop availability", () => {
+  const folderDef: FormNodeDef = { kind: "frame", params: [], defaults: () => ({ folder: "", kind: "images" }) };
+  const defs = (t: string) => (t === "input.folder" ? folderDef : defOf(t));
+  const unified: WorkflowForm = {
+    ...compress,
+    input: {
+      node: 0,
+      kind: "file",
+      variants: {
+        files: { type: "input.images" },
+        folder: { type: "input.folder", params: { kind: "images" } },
+      },
+    },
+  };
+  assert.deepEqual(formProblems(unified, chain, defs), []);
+  assert.deepEqual(availableInputModes(unified, true), ["file", "files", "folder"]);
+  assert.deepEqual(availableInputModes(unified, false), ["file", "files"]);
+
+  const brokenVariant: WorkflowForm = {
+    ...compress,
+    input: { node: 0, kind: "file", variants: { files: { type: "input.file" }, folder: { type: "input.nope" } } },
+  };
+  const errs = formProblems(brokenVariant, chain, defs).join(" ");
+  assert.match(errs, /files variant needs input\.file to have assetIds/);
+  assert.match(errs, /folder variant points at input\.nope/);
+});
+
+test("SimpleHome preferences: pin, hide, and recent capped at 6", () => {
+  let p = readPrefs(null);
+  assert.deepEqual(p, { pinned: [], recent: [], hidden: [] });
+  for (const id of ["a", "b", "c", "d", "e", "f", "g", "b"]) p = recordRecent(p, id);
+  assert.deepEqual(p.recent, ["b", "g", "f", "e", "d", "c"]);
+  p = togglePin(p, "a");
+  assert.deepEqual(p.pinned, ["a"]);
+  p = toggleHide(p, "a");
+  assert.deepEqual(p.hidden, ["a"]);
+  assert.deepEqual(p.pinned, []);
+  assert.deepEqual(readPrefs(JSON.stringify(p)), p);
 });

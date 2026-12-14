@@ -1,7 +1,7 @@
 import { checkGraph, type CheckedGraph } from "./graph-file";
 import { REGISTRY } from "./nodes";
 import type { Graph, GraphNode } from "./runtime/types";
-import type { WorkflowForm } from "./simple-form";
+import type { InputMode, WorkflowForm } from "./simple-form";
 
 let counter = 0;
 export const newId = (prefix: string) => `${prefix}${Date.now().toString(36)}${(counter++).toString(36)}`;
@@ -79,6 +79,29 @@ export interface Workflow {
   form: WorkflowForm;
 }
 
+/** Legacy workflow IDs collapsed into unified tools, so saved settings and links keep working. */
+export const WORKFLOW_ALIASES: Record<string, { id: string; mode?: InputMode }> = {
+  "compress-photos": { id: "compress-image", mode: "files" },
+  "compress-folder": { id: "compress-image", mode: "folder" },
+  "watermark-folder": { id: "watermark-photos", mode: "folder" },
+  "shrink-folder-videos": { id: "shrink-video", mode: "folder" },
+  "encode-folder-videos": { id: "encode-videos", mode: "folder" },
+  "convert-folder-sounds": { id: "convert-audio", mode: "folder" },
+  "remove-background-photos": { id: "remove-background", mode: "files" },
+};
+
+/** Maps a workflow id (or legacy alias) to its canonical id and optional default input mode. */
+export function resolveWorkflowId(id: string): { id: string; mode?: InputMode } {
+  return WORKFLOW_ALIASES[id] ?? { id };
+}
+
+/** Legacy ids that previously belonged to `workflowId`, for migrating remembered settings. */
+export function legacyIdsFor(workflowId: string): string[] {
+  return Object.entries(WORKFLOW_ALIASES)
+    .filter(([, target]) => target.id === workflowId)
+    .map(([oldId]) => oldId);
+}
+
 /** Ready-made graphs for common jobs; the user fills in the input and presses Render. */
 export const WORKFLOWS: Workflow[] = [
   {
@@ -134,7 +157,7 @@ export const WORKFLOWS: Workflow[] = [
         ["output.save-file", {}, "file"],
       ]),
     form: {
-      input: { node: 0, kind: "file", label: "Your video", accept: "video/*" },
+      input: { node: 0, kind: "file", label: "Your video", accept: "video/*,.mkv" },
       fields: [{ node: 2, param: "format", label: "Format" }],
       preview: 0,
       action: "Extract the sound",
@@ -143,8 +166,8 @@ export const WORKFLOWS: Workflow[] = [
   },
   {
     id: "shrink-video",
-    title: "Shrink a video for sharing",
-    description: "Drop in a video; it comes out as a smaller 720p MP4 that sends easily.",
+    title: "Shrink video for sharing",
+    description: "Drop in a video, a batch, or a folder; each comes out as a smaller 720p MP4 that sends easily.",
     build: () =>
       chain([
         ["input.video", {}],
@@ -153,12 +176,43 @@ export const WORKFLOWS: Workflow[] = [
         ["output.save-file", {}],
       ]),
     form: {
-      input: { node: 0, kind: "file", label: "Your video", accept: "video/*" },
+      input: {
+        node: 0,
+        kind: "file",
+        label: "Your video or videos",
+        accept: "video/*,.mkv",
+        variants: {
+          files: { type: "input.videos", saveName: "" },
+          folder: { type: "input.folder", params: { kind: "videos", onlyNew: true }, saveName: "" },
+        },
+      },
       fields: [
         { node: 1, param: "size", label: "Longest side (pixels)" },
         { node: 2, param: "quality", label: "Quality" },
       ],
       action: "Shrink",
+      topic: "video",
+    },
+  },
+  {
+    id: "trim-video",
+    title: "Trim a video",
+    description: "Drop in a video, pick Start and End times, and save just that part.",
+    build: () =>
+      chain([
+        ["input.video", {}],
+        ["video.encode", { container: "mp4", quality: "high", name: "trimmed" }],
+        ["output.save-file", {}],
+      ]),
+    form: {
+      input: { node: 0, kind: "file", label: "Your video", accept: "video/*,.mkv" },
+      fields: [
+        { node: 0, param: "start", label: "Start (1:05 or 65)" },
+        { node: 0, param: "end", label: "End (0 = the end)" },
+        { node: 1, param: "container", label: "Format" },
+        { node: 1, param: "quality", label: "Quality" },
+      ],
+      action: "Trim",
       topic: "video",
     },
   },
@@ -173,7 +227,7 @@ export const WORKFLOWS: Workflow[] = [
         ["output.save-file", {}],
       ]),
     form: {
-      input: { node: 0, kind: "file", label: "Your video", accept: "video/*" },
+      input: { node: 0, kind: "file", label: "Your video", accept: "video/*,.mkv" },
       fields: [
         { node: 1, param: "mode", label: "Split" },
         { node: 1, param: "every", label: "Clip length (1:30 or 90)" },
@@ -183,6 +237,68 @@ export const WORKFLOWS: Workflow[] = [
       ],
       action: "Split",
       topic: "video",
+    },
+  },
+  {
+    id: "encode-videos",
+    title: "Convert or encode videos",
+    description: "Drop in one or many videos (or a folder) and save each in MP4, WebM, MOV, ProRes… named after the original.",
+    build: () =>
+      chain([
+        ["input.video", {}],
+        ["video.encode", { container: "mp4", codec: "auto", quality: "high" }],
+        ["output.save-file", {}],
+      ]),
+    form: {
+      input: {
+        node: 0,
+        kind: "file",
+        label: "Your video or videos",
+        accept: "video/*,.mkv",
+        variants: {
+          files: { type: "input.videos", saveName: "" },
+          folder: { type: "input.folder", params: { kind: "videos", onlyNew: true }, saveName: "" },
+        },
+      },
+      fields: [
+        { node: 1, param: "container", label: "Format" },
+        { node: 1, param: "codec", label: "Codec" },
+        { node: 1, param: "quality", label: "Quality" },
+        { node: 1, param: "audio", label: "Keep sound" },
+      ],
+      action: "Encode",
+      topic: "video",
+    },
+  },
+  {
+    id: "convert-audio",
+    title: "Convert audio",
+    description: "Drop in one or many sound files (or a folder) and convert them to MP3, WAV, FLAC, M4A, or Opus, with loudness normalization.",
+    build: () =>
+      chain([
+        ["input.audio", {}],
+        ["audio.convert", { format: "mp3" }],
+        ["output.save-file", {}, "file"],
+      ]),
+    form: {
+      input: {
+        node: 0,
+        kind: "file",
+        label: "Your sound or sounds",
+        accept: "audio/*",
+        variants: {
+          files: { type: "input.audios", saveName: "" },
+          folder: { type: "input.folder", params: { kind: "sounds", onlyNew: true }, saveName: "" },
+        },
+      },
+      fields: [
+        { node: 1, param: "format", label: "Format" },
+        { node: 1, param: "bitrate", label: "Bitrate (kbps, 0 = auto)" },
+        { node: 1, param: "normalize", label: "Normalize loudness" },
+        { node: 1, param: "gainDb", label: "Gain (dB)" },
+      ],
+      action: "Convert",
+      topic: "sound",
     },
   },
   {
@@ -239,7 +355,7 @@ export const WORKFLOWS: Workflow[] = [
         ["output.save-file", {}],
       ]),
     form: {
-      input: { node: 0, kind: "file", label: "Your video", accept: "video/*" },
+      input: { node: 0, kind: "file", label: "Your video", accept: "video/*,.mkv" },
       fields: [
         { node: 1, param: "size", label: "Longest side (pixels)" },
         { node: 2, param: "fps", label: "Frames per second" },
@@ -272,8 +388,8 @@ export const WORKFLOWS: Workflow[] = [
   },
   {
     id: "compress-image",
-    title: "Compress an image",
-    description: "Drop in a photo and save it as a JPEG under 500 KB.",
+    title: "Compress images",
+    description: "Drop in one or many photos (or a folder) and save each as a JPEG, WebP, or AVIF under your size limit.",
     build: () =>
       chain([
         ["input.file", {}],
@@ -281,7 +397,16 @@ export const WORKFLOWS: Workflow[] = [
         ["output.save-file", {}],
       ]),
     form: {
-      input: { node: 0, kind: "file", label: "Your photo", accept: "image/*" },
+      input: {
+        node: 0,
+        kind: "file",
+        label: "Your photo or photos",
+        accept: "image/*,.heic,.heif",
+        variants: {
+          files: { type: "input.images", saveName: "" },
+          folder: { type: "input.folder", params: { kind: "images", onlyNew: true }, saveName: "" },
+        },
+      },
       fields: [
         { node: 1, param: "format", label: "Format" },
         { node: 1, param: "quality", label: "Quality" },
@@ -292,39 +417,91 @@ export const WORKFLOWS: Workflow[] = [
     },
   },
   {
-    id: "compress-photos",
-    title: "Compress many photos",
-    description: "Drop in a pile of photos and save each as a JPEG under 500 KB, into one folder.",
+    id: "resize-crop-image",
+    title: "Resize & crop images",
+    description: "Resize, rotate, or crop one or many photos (or a folder) with crisp Lanczos scaling.",
     build: () =>
       chain([
-        ["input.images", {}],
-        ["media.encode", { format: "jpeg", quality: 80, maxKB: 500 }],
+        ["input.file", {}],
+        ["media.transform", { resize: "long-edge", size: 1920 }],
+        ["media.encode", { format: "jpeg", quality: 88, maxKB: 0 }],
         ["output.save-file", {}],
       ]),
     form: {
-      input: { node: 0, kind: "files", label: "Your photos", accept: "image/*" },
+      input: {
+        node: 0,
+        kind: "file",
+        label: "Your photo or photos",
+        accept: "image/*,.heic,.heif",
+        variants: {
+          files: { type: "input.images", saveName: "" },
+          folder: { type: "input.folder", params: { kind: "images", onlyNew: true }, saveName: "" },
+        },
+      },
+      fields: [
+        { node: 1, param: "resize", label: "Resize" },
+        { node: 1, param: "size", label: "Longest side (pixels)" },
+        { node: 1, param: "percent", label: "Scale (%)" },
+        { node: 1, param: "rotate", label: "Rotate" },
+        { node: 2, param: "format", label: "Format" },
+      ],
+      preview: 1,
+      action: "Save resized",
+      topic: "image",
+    },
+  },
+  {
+    id: "convert-image",
+    title: "Convert image format",
+    description: "Turn PNG, JPEG, HEIC, or WebP images (single, batch, or folder) into WebP, AVIF, PNG, or JPEG.",
+    build: () =>
+      chain([
+        ["input.file", {}],
+        ["media.encode", { format: "webp", quality: 85, maxKB: 0 }],
+        ["output.save-file", {}],
+      ]),
+    form: {
+      input: {
+        node: 0,
+        kind: "file",
+        label: "Your image or images",
+        accept: "image/*,.heic,.heif",
+        variants: {
+          files: { type: "input.images", saveName: "" },
+          folder: { type: "input.folder", params: { kind: "images", onlyNew: true }, saveName: "" },
+        },
+      },
       fields: [
         { node: 1, param: "format", label: "Format" },
         { node: 1, param: "quality", label: "Quality" },
-        { node: 1, param: "maxKB", label: "Largest size (KB, 0 = no limit)" },
+        { node: 1, param: "lossless", label: "Lossless" },
       ],
-      action: "Compress",
+      action: "Convert",
       topic: "image",
     },
   },
   {
     id: "watermark-photos",
     title: "Watermark photos",
-    description: "Drop in photos, type your name, and save each with it in the corner.",
+    description: "Drop in one or many photos (or a folder), type your text, and save each with it in the corner.",
     build: () =>
       chain([
-        ["input.images", {}],
+        ["input.file", {}],
         ["image.overlay", {}],
         ["media.encode", { format: "jpeg", quality: 88 }],
         ["output.save-file", {}],
       ]),
     form: {
-      input: { node: 0, kind: "files", label: "Your photos", accept: "image/*" },
+      input: {
+        node: 0,
+        kind: "file",
+        label: "Your photo or photos",
+        accept: "image/*,.heic,.heif",
+        variants: {
+          files: { type: "input.images", saveName: "" },
+          folder: { type: "input.folder", params: { kind: "images", onlyNew: true }, saveName: "" },
+        },
+      },
       fields: [
         { node: 1, param: "text", label: "Your text" },
         { node: 1, param: "position", label: "Where" },
@@ -337,143 +514,9 @@ export const WORKFLOWS: Workflow[] = [
     },
   },
   {
-    id: "compress-folder",
-    title: "Compress a folder of photos",
-    description: "Pick a folder once and save each photo in it as a JPEG under 500 KB. Run it again later and only the new photos are done.",
-    build: () =>
-      chain([
-        ["input.folder", { onlyNew: true }],
-        ["media.encode", { format: "jpeg", quality: 80, maxKB: 500 }],
-        ["output.save-file", { exists: "skip" }],
-      ]),
-    form: {
-      input: { node: 0, kind: "folder", label: "Your folder of photos" },
-      fields: [
-        { node: 1, param: "quality", label: "Quality" },
-        { node: 1, param: "maxKB", label: "Largest size (KB, 0 = no limit)" },
-        { node: 0, param: "onlyNew", label: "Only photos not done before" },
-        { node: 0, param: "subfolders", label: "Include sub-folders" },
-      ],
-      action: "Compress",
-      topic: "image",
-    },
-  },
-  {
-    id: "watermark-folder",
-    title: "Watermark a folder of photos",
-    description: "Pick a folder once, type your name, and save each photo with it in the corner. Run it again later and only the new photos are done.",
-    build: () =>
-      chain([
-        ["input.folder", { onlyNew: true }],
-        ["image.overlay", {}],
-        ["media.encode", { format: "jpeg", quality: 88 }],
-        ["output.save-file", { exists: "skip" }],
-      ]),
-    form: {
-      input: { node: 0, kind: "folder", label: "Your folder of photos" },
-      fields: [
-        { node: 1, param: "text", label: "Your text" },
-        { node: 1, param: "position", label: "Where" },
-        { node: 1, param: "size", label: "Text size (%)" },
-        { node: 0, param: "onlyNew", label: "Only photos not done before" },
-      ],
-      preview: 1,
-      action: "Watermark",
-      topic: "image",
-    },
-  },
-  {
-    id: "shrink-folder-videos",
-    title: "Shrink a folder of videos",
-    description: "Pick a folder once and save each video in it as a smaller 720p MP4. Run it again later and only the new videos are done.",
-    build: () =>
-      chain([
-        ["input.folder", { kind: "videos", onlyNew: true }],
-        ["media.transform", { resize: "long-edge", size: 1280 }],
-        ["video.encode", { container: "mp4", quality: "medium", name: "small" }],
-        ["output.save-file", { exists: "skip" }],
-      ]),
-    form: {
-      input: { node: 0, kind: "folder", label: "Your folder of videos" },
-      fields: [
-        { node: 1, param: "size", label: "Longest side (pixels)" },
-        { node: 2, param: "quality", label: "Quality" },
-        { node: 0, param: "onlyNew", label: "Only videos not done before" },
-        { node: 0, param: "subfolders", label: "Include sub-folders" },
-      ],
-      action: "Shrink",
-      topic: "video",
-    },
-  },
-  {
-    id: "encode-videos",
-    title: "Encode a batch of videos",
-    description: "Drop in a pile of videos and save each one again in the format, codec and quality you pick (MP4, WebM, MOV, ProRes…), into one folder, named after the original. Cancel keeps the ones already finished.",
-    build: () =>
-      chain([
-        ["input.videos", {}],
-        ["video.encode", { container: "mp4", codec: "auto", quality: "high" }],
-        ["output.save-file", {}],
-      ]),
-    form: {
-      input: { node: 0, kind: "files", label: "Your videos", accept: "video/*,.mkv" },
-      fields: [
-        { node: 1, param: "container", label: "Format" },
-        { node: 1, param: "codec", label: "Codec" },
-        { node: 1, param: "quality", label: "Quality" },
-        { node: 1, param: "audio", label: "Keep sound" },
-      ],
-      action: "Encode",
-      topic: "video",
-    },
-  },
-  {
-    id: "encode-folder-videos",
-    title: "Encode a folder of videos",
-    description: "Pick a folder once and save each video in it in the format, codec and quality you pick. Run it again later and only the new videos are done.",
-    build: () =>
-      chain([
-        ["input.folder", { kind: "videos", onlyNew: true }],
-        ["video.encode", { container: "mp4", codec: "auto", quality: "high" }],
-        ["output.save-file", { exists: "skip" }],
-      ]),
-    form: {
-      input: { node: 0, kind: "folder", label: "Your folder of videos" },
-      fields: [
-        { node: 1, param: "container", label: "Format" },
-        { node: 1, param: "codec", label: "Codec" },
-        { node: 1, param: "quality", label: "Quality" },
-        { node: 0, param: "onlyNew", label: "Only videos not done before" },
-      ],
-      action: "Encode",
-      topic: "video",
-    },
-  },
-  {
-    id: "convert-folder-sounds",
-    title: "Convert a folder of sounds",
-    description: "Pick a folder once and save each sound in it as an MP3 (or another format). Run it again later and only the new sounds are done.",
-    build: () =>
-      chain([
-        ["input.folder", { kind: "sounds", onlyNew: true }],
-        ["audio.convert", { format: "mp3" }],
-        ["output.save-file", { exists: "skip" }, "file"],
-      ]),
-    form: {
-      input: { node: 0, kind: "folder", label: "Your folder of sounds" },
-      fields: [
-        { node: 1, param: "format", label: "Format" },
-        { node: 0, param: "onlyNew", label: "Only sounds not done before" },
-        { node: 0, param: "subfolders", label: "Include sub-folders" },
-      ],
-      action: "Convert",
-      topic: "sound",
-    },
-  },
-  {
     id: "remove-background",
     title: "Remove the background",
-    description: "Drop in a photo and save the subject as a PNG with a transparent background. Works offline after the first run.",
+    description: "Drop in one or many photos (or a folder) and save each subject as a transparent PNG. Works offline after the first run.",
     build: () =>
       chain([
         ["input.file", {}],
@@ -481,7 +524,16 @@ export const WORKFLOWS: Workflow[] = [
         ["output.save-file", { name: "no-background" }, "file"],
       ]),
     form: {
-      input: { node: 0, kind: "file", label: "Your photo", accept: "image/*" },
+      input: {
+        node: 0,
+        kind: "file",
+        label: "Your photo or photos",
+        accept: "image/*,.heic,.heif",
+        variants: {
+          files: { type: "input.images", saveName: "" },
+          folder: { type: "input.folder", params: { kind: "images", onlyNew: true }, saveName: "" },
+        },
+      },
       fields: [
         { node: 1, param: "model", label: "Quality" },
         { node: 1, param: "fill", label: "Background" },
@@ -492,39 +544,115 @@ export const WORKFLOWS: Workflow[] = [
     },
   },
   {
-    id: "remove-background-photos",
-    title: "Remove the background from many photos",
-    description: "Drop in a pile of photos and save each cut-out as a transparent PNG, into one folder.",
-    build: () =>
-      chain([
-        ["input.images", {}],
-        ["image.removebg", {}],
-        ["output.save-file", {}, "file"],
-      ]),
-    form: {
-      input: { node: 0, kind: "files", label: "Your photos", accept: "image/*" },
-      fields: [
-        { node: 1, param: "model", label: "Quality" },
-        { node: 1, param: "fill", label: "Background" },
-        { node: 1, param: "color", label: "Colour" },
-      ],
-      action: "Remove the backgrounds",
-      topic: "image",
-    },
-  },
-  {
     id: "dither",
     title: "Dither an image",
     description: "Drop in an image, pick a look, save a PNG.",
     build: starterGraph,
     form: {
-      input: { node: 0, kind: "file", label: "Your image", accept: "image/*" },
+      input: { node: 0, kind: "file", label: "Your image", accept: "image/*,.heic,.heif" },
       fields: [
         { node: 1, param: "recipe", label: "Look" },
         { node: 1, param: "size", label: "Size" },
       ],
       action: "Dither",
       topic: "image",
+    },
+  },
+  {
+    id: "extract-palette",
+    title: "Extract a color palette",
+    description: "Drop in an image to get dominant hex colors with WCAG contrast ratings as CSS, JSON, or SVG.",
+    build: () =>
+      chain([
+        ["input.file", {}],
+        ["image.palette", { count: 6, format: "css" }, "image", "text"],
+        ["output.save-file", { name: "palette" }, "file"],
+      ]),
+    form: {
+      input: { node: 0, kind: "file", label: "Your image", accept: "image/*,.heic,.heif" },
+      fields: [
+        { node: 1, param: "count", label: "Number of colors" },
+        { node: 1, param: "format", label: "Token format" },
+      ],
+      preview: 1,
+      action: "Save palette",
+      topic: "image",
+    },
+  },
+  {
+    id: "inspect-strip-metadata",
+    title: "Inspect & strip metadata",
+    description: "Check EXIF camera info and GPS warnings, then save a clean copy with metadata stripped losslessly.",
+    build: () => {
+      const a = newNode("input.file", { x: 40, y: 120 });
+      const b = newNode("media.inspect", { x: 340, y: 20 });
+      const c = newNode("media.strip-metadata", { x: 340, y: 220 });
+      const d = newNode("output.save-file", { x: 640, y: 220 });
+      return {
+        version: 1,
+        nodes: [a, b, c, d],
+        edges: [
+          { id: newId("e"), source: a.id, sourceHandle: "image", target: b.id, targetHandle: "image" },
+          { id: newId("e"), source: a.id, sourceHandle: "image", target: c.id, targetHandle: "image" },
+          { id: newId("e"), source: c.id, sourceHandle: "file", target: d.id, targetHandle: "file" },
+        ],
+      };
+    },
+    form: {
+      input: {
+        node: 0,
+        kind: "file",
+        label: "Your photo or photos",
+        accept: "image/*,.heic,.heif",
+        variants: {
+          files: { type: "input.images", saveName: "" },
+          folder: { type: "input.folder", params: { kind: "images", onlyNew: true }, saveName: "" },
+        },
+      },
+      fields: [{ node: 1, param: "format", label: "Report format" }],
+      preview: 1,
+      action: "Strip metadata",
+      topic: "image",
+    },
+  },
+  {
+    id: "quick-video",
+    title: "Mute or speed up a video",
+    description: "Instantly mute a video (lossless copy), change playback speed (0.25×–4×), or reverse a short clip.",
+    build: () =>
+      chain([
+        ["input.video", {}],
+        ["video.quick", { action: "mute", speed: 2 }],
+        ["output.save-file", {}],
+      ]),
+    form: {
+      input: { node: 0, kind: "file", label: "Your video", accept: "video/*,.mkv" },
+      fields: [
+        { node: 1, param: "action", label: "Action" },
+        { node: 1, param: "speed", label: "Speed ×" },
+      ],
+      action: "Save video",
+      topic: "video",
+    },
+  },
+  {
+    id: "grab-video-frame",
+    title: "Grab a frame from a video",
+    description: "Pick any moment in a video and save a full-resolution PNG or JPEG still image.",
+    build: () =>
+      chain([
+        ["input.video", {}],
+        ["video.quick", { action: "still", stillFormat: "png" }],
+        ["output.save-file", {}],
+      ]),
+    form: {
+      input: { node: 0, kind: "file", label: "Your video", accept: "video/*,.mkv" },
+      fields: [
+        { node: 1, param: "at", label: "Time (seconds, or m:ss)" },
+        { node: 1, param: "stillFormat", label: "Image format" },
+      ],
+      action: "Save frame",
+      topic: "video",
     },
   },
   {
@@ -540,13 +668,90 @@ export const WORKFLOWS: Workflow[] = [
         ["output.save-file", {}],
       ]),
     form: {
-      input: { node: 0, kind: "file", label: "Your video", accept: "video/*" },
+      input: { node: 0, kind: "file", label: "Your video", accept: "video/*,.mkv" },
       fields: [
         { node: 1, param: "size", label: "Longest side (pixels)" },
         { node: 3, param: "quality", label: "Quality" },
       ],
       action: "Convert",
       topic: "video",
+    },
+  },
+  {
+    id: "merge-pdfs",
+    title: "Merge PDFs",
+    description: "Drop in two or more PDFs and combine them into one document in order.",
+    build: () =>
+      chain([
+        ["input.pdfs", {}],
+        ["pdf.merge", { name: "merged" }, "a"],
+        ["output.save-file", {}, "file"],
+      ]),
+    form: {
+      input: { node: 0, kind: "files", label: "Your PDFs", accept: "application/pdf,.pdf" },
+      fields: [{ node: 1, param: "name", label: "File name" }],
+      action: "Merge PDFs",
+      topic: "pdf",
+    },
+  },
+  {
+    id: "split-pdf",
+    title: "Split or reorder PDF pages",
+    description: "Pick, reorder, or rotate pages from a PDF and save a new document.",
+    build: () =>
+      chain([
+        ["input.pdf", {}],
+        ["pdf.pages", {}],
+        ["output.save-file", {}, "file"],
+      ]),
+    form: {
+      input: { node: 0, kind: "file", label: "Your PDF", accept: "application/pdf,.pdf" },
+      fields: [
+        { node: 1, param: "pages", label: "Pages (e.g. 1-3, 5; empty = all)" },
+        { node: 1, param: "rotate", label: "Rotate" },
+      ],
+      action: "Save pages",
+      topic: "pdf",
+    },
+  },
+  {
+    id: "compact-pdf",
+    title: "Compact a PDF",
+    description: "Shrink a PDF by rewriting it with compressed object streams.",
+    build: () =>
+      chain([
+        ["input.pdf", {}],
+        ["pdf.compact", {}],
+        ["output.save-file", {}, "file"],
+      ]),
+    form: {
+      input: { node: 0, kind: "file", label: "Your PDF", accept: "application/pdf,.pdf" },
+      fields: [],
+      action: "Compact PDF",
+      topic: "pdf",
+    },
+  },
+  {
+    id: "pdf-to-images",
+    title: "PDF pages to images",
+    description: "Export every page of a PDF as PNG, JPEG, or WebP images.",
+    build: () =>
+      chain([
+        ["input.pdf", {}],
+        ["pdf.to-images", { dpi: 150 }],
+        ["media.encode", { format: "png", quality: 90, maxKB: 0 }],
+        ["output.save-file", {}],
+      ]),
+    form: {
+      input: { node: 0, kind: "file", label: "Your PDF", accept: "application/pdf,.pdf" },
+      fields: [
+        { node: 1, param: "dpi", label: "Resolution (DPI)" },
+        { node: 2, param: "format", label: "Format" },
+        { node: 2, param: "quality", label: "Quality" },
+      ],
+      preview: 1,
+      action: "Export images",
+      topic: "pdf",
     },
   },
   {
@@ -560,7 +765,7 @@ export const WORKFLOWS: Workflow[] = [
         ["output.save-file", {}, "file"],
       ]),
     form: {
-      input: { node: 0, kind: "files", label: "Your photos", accept: "image/*" },
+      input: { node: 0, kind: "files", label: "Your photos", accept: "image/*,.heic,.heif" },
       fields: [{ node: 1, param: "quality", label: "Photo quality" }],
       action: "Make PDF",
       topic: "pdf",

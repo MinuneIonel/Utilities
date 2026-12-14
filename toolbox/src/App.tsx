@@ -2,9 +2,19 @@
 // settings panel and Outputs tray, or Simple view in its place.
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Background, Controls, ReactFlow, useReactFlow, type Edge } from "@xyflow/react";
-import { workflowsFor } from "./graphs";
+import { newId, workflowsFor, type Workflow } from "./graphs";
+import {
+  CUSTOM_WORKFLOWS_STORE,
+  cloneCustomGraph,
+  deleteCustomWorkflow,
+  readCustomWorkflows,
+  renameCustomWorkflow,
+  saveCustomWorkflow,
+  type CustomWorkflowRecord,
+} from "./custom-workflows";
 import { doneKey } from "./folder-input";
-import { isDesktop } from "./platform";
+import { classifyDrop, type DroppedPayload } from "./drop-match";
+import { bridge, isDesktop, reopenFile } from "./platform";
 import { typingIn, type Point } from "./app/flow";
 import { DOCS_STORE, OLD_STORE } from "./app/documents";
 import { useAssets } from "./app/useAssets";
@@ -29,6 +39,7 @@ import { Inspector } from "./ui/Inspector";
 import { ModeSwitch } from "./ui/ModeSwitch";
 import { NodeMenu } from "./ui/NodeMenu";
 import { OutputsTray } from "./ui/OutputsTray";
+import { PinToolDialog } from "./ui/PinToolDialog";
 import { Player, PlayerFrame } from "./ui/Player";
 import { TabStrip } from "./ui/TabStrip";
 import { Timeline } from "./ui/Timeline";
@@ -55,6 +66,35 @@ export function App() {
   const [simpleStarted, setSimpleStarted] = useState(mode === "simple");
   // The tour is about the graph: it starts the first time Graph view opens.
   const [tutorial, setTutorial] = useState(() => mode === "graph" && !tutorialSeen());
+  const [pinDialogOpen, setPinDialogOpen] = useState(false);
+  const [externalPayload, setExternalPayload] = useState<DroppedPayload | null>(null);
+  const [externalOpenToolId, setExternalOpenToolId] = useState<string | null>(null);
+  const [customRecords, setCustomRecords] = useState<CustomWorkflowRecord[]>(() => {
+    try {
+      return readCustomWorkflows(localStorage.getItem(CUSTOM_WORKFLOWS_STORE));
+    } catch {
+      return [];
+    }
+  });
+  const persistCustom = useCallback((next: CustomWorkflowRecord[]) => {
+    setCustomRecords(next);
+    try {
+      localStorage.setItem(CUSTOM_WORKFLOWS_STORE, JSON.stringify(next));
+    } catch {
+      /* ignore storage errors */
+    }
+  }, []);
+  const customWorkflows: Workflow[] = useMemo(
+    () =>
+      customRecords.map((rec) => ({
+        id: rec.id,
+        title: rec.title,
+        description: rec.blurb,
+        build: () => cloneCustomGraph(rec.graph, newId),
+        form: rec.form,
+      })),
+    [customRecords],
+  );
   const flow = useReactFlow<ToolFlowNode, Edge>();
   const canvasRef = useRef<HTMLDivElement>(null);
   const pointer = useRef<Point | undefined>(undefined);
@@ -140,7 +180,41 @@ export function App() {
   );
   const { dropping, setDropping, onDrop } = useDrop({ flow, flash, addNode, setNodeFile, setNodeFiles, setParams });
 
+  // OS-level media file routing (Dock drop, menu bar drop, Finder "Open With") -> Simple Home Universal Drop Bar.
+  useEffect(() => {
+    if (!bridge?.onOpenMediaFiles) return;
+    return bridge.onOpenMediaFiles((payload) => {
+      void (async () => {
+        if (payload.isDir && payload.paths[0]) {
+          setExternalPayload({ kind: "folder", path: payload.paths[0] });
+          setMode("simple");
+          return;
+        }
+        const loaded = (
+          await Promise.all(
+            payload.paths.map((p) => reopenFile(p, p.split(/[\\/]/).pop() ?? "file")),
+          )
+        ).filter((f): f is File => !!f);
+        const classified = classifyDrop(loaded);
+        if (classified) {
+          setExternalPayload(classified);
+          setMode("simple");
+        }
+      })();
+    });
+  }, [setMode]);
+
+  // System tray Recent Tools click -> focus Simple View and open that workflow directly.
+  useEffect(() => {
+    if (!bridge?.onOpenTool) return;
+    return bridge.onOpenTool((id) => {
+      setExternalOpenToolId(id);
+      setMode("simple");
+    });
+  }, [setMode]);
+
   const graphCommands: Record<string, () => void> = {
+    quickLaunch: () => setMode("simple"),
     render: () => {
       // The Link box applies what was typed when it loses focus. ⌘R while typing a link would
       // otherwise render the old one, so let the box apply it first, then render once that's in.
@@ -153,6 +227,7 @@ export function App() {
     open: () => void openGraph(),
     save: () => void saveGraph(),
     saveAs: () => void saveGraphAs(),
+    pinTool: () => setPinDialogOpen(true),
     new: () => (r.recording ? flash("Stop the recording first.") : docs.newDoc()),
     closeTab: () => closeTab(),
     addNode: () => openMenu(pointer.current),
@@ -174,7 +249,7 @@ export function App() {
     setMode("graph");
     graphCommands[c]();
   };
-  useCommands(mode === "graph" ? graphCommands : { new: toGraph("new"), open: toGraph("open"), tutorial: toGraph("tutorial"), checkUpdate });
+  useCommands(mode === "graph" ? graphCommands : { new: toGraph("new"), open: toGraph("open"), tutorial: toGraph("tutorial"), checkUpdate, quickLaunch: () => setMode("simple") });
 
   const selected = nodes.find((n) => n.selected);
   // A pasted link downloads during the live preview, where there's no Render to cancel.
@@ -303,13 +378,47 @@ export function App() {
 
           <OutputsTray outputs={r.outputs} onClear={() => r.setOutputs([])} />
           {tutorial && <Tutorial onClose={() => setTutorial(false)} />}
+          {pinDialogOpen && (
+            <PinToolDialog
+              graph={graph}
+              defaultTitle={docs.tabs.find((t) => t.id === activeId)?.name ?? "Custom tool"}
+              onSave={(rec) => {
+                persistCustom(saveCustomWorkflow(customRecords, rec));
+                setPinDialogOpen(false);
+                flash(`Pinned “${rec.title}” to Simple View.`, 5000);
+              }}
+              onClose={() => setPinDialogOpen(false)}
+            />
+          )}
         </div>
       </PlayingContext.Provider>
       </ActionsContext.Provider>
       </PreviewContext.Provider>
     </RuntimeContext.Provider>
     </ShapesContext.Provider>
-    {simpleStarted && <SimpleView active={mode === "simple"} onMode={setMode} openAsGraph={openAsGraph} />}
+    {simpleStarted && (
+      <SimpleView
+        active={mode === "simple"}
+        onMode={setMode}
+        openAsGraph={openAsGraph}
+        customWorkflows={customWorkflows}
+        onEditCustom={(id) => {
+          const rec = customRecords.find((x) => x.id === id);
+          if (!rec) return;
+          openAsGraph(cloneCustomGraph(rec.graph, newId), [], rec.title);
+        }}
+        onRenameCustom={(id, nextTitle) => {
+          persistCustom(renameCustomWorkflow(customRecords, id, nextTitle));
+        }}
+        onDeleteCustom={(id) => {
+          persistCustom(deleteCustomWorkflow(customRecords, id));
+        }}
+        externalPayload={externalPayload}
+        onClearExternalPayload={() => setExternalPayload(null)}
+        externalOpenToolId={externalOpenToolId}
+        onClearExternalOpenToolId={() => setExternalOpenToolId(null)}
+      />
+    )}
     </>
   );
 }

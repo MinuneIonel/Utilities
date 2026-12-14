@@ -6,13 +6,31 @@ import type { ParamDef, Params } from "./runtime/types";
 /** What the person gives a workflow: a file, several, a folder (desktop app), a link, some text, the camera, or nothing. */
 export type InputKind = "file" | "files" | "folder" | "link" | "text" | "camera" | "none";
 
+/** File-based input modes a unified workflow can switch between without duplicating tiles. */
+export type InputMode = "file" | "files" | "folder";
+
+/** Alternate input node swapped into `input.node` when the user drops multiple files or switches to a folder. */
+export interface InputVariant {
+  type: string;
+  params?: Params;
+  /** Override for the Save node's `name` param in this mode (e.g. "" so batch files keep their names). */
+  saveName?: string;
+}
+
 /** What a workflow is about, for the icon on its tile. */
 export type Topic = "video" | "sound" | "image" | "pdf" | "text" | "link" | "camera";
 
 /** A workflow shown as a form in Simple view. Nodes are counted by their place in the chain, from 0. */
 export interface WorkflowForm {
   /** Which node takes the person's input, and what kind. `label` heads the input area. */
-  input: { node: number; kind: InputKind; label?: string; accept?: string };
+  input: {
+    node: number;
+    kind: InputKind;
+    label?: string;
+    accept?: string;
+    /** Alternate input modes (e.g. 1 file ↔ several files ↔ desktop folder) supported by this workflow. */
+    variants?: Partial<Record<InputMode, InputVariant>>;
+  };
   /** Settings shown on the form: a node's param under a friendlier label. At most 4. */
   fields: { node: number; param: string; label?: string }[];
   /** The node whose output is shown as the preview (default: the last node that runs live). */
@@ -87,6 +105,17 @@ export function formProblems(form: WorkflowForm, types: string[], defOf: (type: 
   const param = INPUT_PARAM[form.input.kind];
   if (input && param && !(param in input.defaults())) problems.push(`The ${form.input.kind} input needs ${types[form.input.node]} to have ${param}.`);
   if (form.input.kind === "camera" && input && types[form.input.node] !== "input.webcam") problems.push("The camera input must be a Webcam node.");
+  if (form.input.variants) {
+    for (const [mode, v] of Object.entries(form.input.variants) as [InputMode, InputVariant | undefined][]) {
+      if (!v) continue;
+      const vDef = defOf(v.type);
+      if (!vDef) problems.push(`The ${mode} variant points at ${v.type}, which isn't a node type.`);
+      else {
+        const vp = INPUT_PARAM[mode];
+        if (vp && !(vp in vDef.defaults())) problems.push(`The ${mode} variant needs ${v.type} to have ${vp}.`);
+      }
+    }
+  }
 
   const byNode = new Map<number, string[]>();
   for (const f of form.fields) byNode.set(f.node, [...(byNode.get(f.node) ?? []), f.param]);
@@ -188,7 +217,7 @@ export function readSettings(text: string | null | undefined): SimpleSettings {
 }
 
 /** What to remember: the current value of each field. */
-export function settingsOf(form: WorkflowForm, paramsAt: (node: number) => Params | undefined, folder?: string): SimpleSettings {
+export function settingsOf(form: WorkflowForm, paramsAt: (node: number) => Params | undefined, folder?: string, activeKind?: InputKind): SimpleSettings {
   const fields: Record<string, unknown> = {};
   for (const f of form.fields) {
     const v = paramsAt(f.node)?.[f.param];
@@ -196,7 +225,8 @@ export function settingsOf(form: WorkflowForm, paramsAt: (node: number) => Param
   }
   const out: SimpleSettings = { fields };
   if (folder) out.folder = folder;
-  const input = form.input.kind === "folder" ? paramsAt(form.input.node)?.folder : undefined;
+  const kind = activeKind ?? form.input.kind;
+  const input = kind === "folder" ? paramsAt(form.input.node)?.folder : undefined;
   if (typeof input === "string" && input) out.input = input;
   return out;
 }
@@ -218,7 +248,18 @@ export function settingsPatches(form: WorkflowForm, saved: SimpleSettings, param
   return patches;
 }
 
-// ------------------------------------------------------------ which view opens
+/** Which file/folder input modes this workflow offers on the current platform. */
+export function availableInputModes(form: WorkflowForm, desktop: boolean): InputMode[] {
+  const set = new Set<InputMode>();
+  if (form.input.kind === "file" || form.input.kind === "files" || form.input.kind === "folder") set.add(form.input.kind);
+  for (const k of Object.keys(form.input.variants ?? {}) as InputMode[]) {
+    if (form.input.variants?.[k]) set.add(k);
+  }
+  if (!desktop) set.delete("folder");
+  return (["file", "files", "folder"] as InputMode[]).filter((m) => set.has(m));
+}
+
+/** Which view opens */
 
 export type ViewMode = "simple" | "graph";
 
@@ -228,4 +269,50 @@ export const MODE_STORE = "toolbox.mode";
 export function startMode(stored: string | null | undefined, hasAutosave: boolean): ViewMode {
   if (stored === "simple" || stored === "graph") return stored;
   return hasAutosave ? "graph" : "simple";
+}
+
+// ------------------------------------------------------------ Simple home preferences (pinned, recent, hidden)
+
+export interface SimplePrefs {
+  pinned: string[];
+  recent: string[];
+  hidden: string[];
+}
+
+export const PREFS_STORE = "toolbox.simple.prefs";
+export const MAX_RECENT = 6;
+
+const uniqueStrings = (v: unknown): string[] =>
+  Array.isArray(v) ? [...new Set(v.filter((x): x is string => typeof x === "string" && x.length > 0))] : [];
+
+export function readPrefs(text: string | null | undefined): SimplePrefs {
+  try {
+    const raw = text ? JSON.parse(text) : undefined;
+    if (!raw || typeof raw !== "object") return { pinned: [], recent: [], hidden: [] };
+    return {
+      pinned: uniqueStrings(raw.pinned),
+      recent: uniqueStrings(raw.recent).slice(0, MAX_RECENT),
+      hidden: uniqueStrings(raw.hidden),
+    };
+  } catch {
+    return { pinned: [], recent: [], hidden: [] };
+  }
+}
+
+export function recordRecent(prefs: SimplePrefs, id: string): SimplePrefs {
+  return { ...prefs, recent: [id, ...prefs.recent.filter((x) => x !== id)].slice(0, MAX_RECENT) };
+}
+
+export function togglePin(prefs: SimplePrefs, id: string): SimplePrefs {
+  const has = prefs.pinned.includes(id);
+  return { ...prefs, pinned: has ? prefs.pinned.filter((x) => x !== id) : [...prefs.pinned, id] };
+}
+
+export function toggleHide(prefs: SimplePrefs, id: string): SimplePrefs {
+  const has = prefs.hidden.includes(id);
+  return {
+    ...prefs,
+    hidden: has ? prefs.hidden.filter((x) => x !== id) : [...prefs.hidden, id],
+    pinned: has ? prefs.pinned : prefs.pinned.filter((x) => x !== id),
+  };
 }

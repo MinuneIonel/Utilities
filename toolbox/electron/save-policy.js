@@ -121,3 +121,26 @@ const EXECUTABLE_EXT = /\.(app|exe|bat|cmd|com|msi|ps1|vbs|js|cjs|mjs|sh|zsh|bas
 export function isSafeToOpenPath(p) {
   return typeof p === "string" && p.length > 0 && !EXECUTABLE_EXT.test(p);
 }
+
+const COPY_IMAGE_EXT = /\.(png|jpe?g|webp)$/i;
+const COPY_TEXT_EXT = /\.(txt|json|svg|md|csv|css|html)$/i;
+
+/** Whether a saved file can be copied straight to the system clipboard, and as what. */
+export function copyKindForPath(p) {
+  if (typeof p !== "string" || !p) return null;
+  if (COPY_IMAGE_EXT.test(p)) return "image";
+  if (COPY_TEXT_EXT.test(p)) return "text";
+  return null;
+}
+
+/** Max text file size (5 MB) copied to the clipboard via `copy-output`. */
+export const MAX_COPY_TEXT_BYTES = 5 * 1024 * 1024;
+
+/**
+ * Validates that a file path requested for clipboard copy or native drag-out is an absolute path
+ * recorded in Toolbox's written-outputs allow-list (never arbitrary host files).
+ */
+export function isAllowedWrittenPath(p, hasPath) {
+  if (typeof p !== "string" || !p || /[\x00-\x1f\x7f]/.test(p) || !path.isAbsolute(p)) return false;
+  return Boolean(hasPath(path.resolve(p)));
+}

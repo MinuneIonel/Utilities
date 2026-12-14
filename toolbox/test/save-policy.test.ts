@@ -2,7 +2,18 @@ import assert from "node:assert/strict";
 import path from "node:path";
 import { test } from "node:test";
 // @ts-expect-error plain JS module from the main process
-import { isSafeSaveFolder, isSafeSaveName, isSafeToOpenPath, numberedOwn, saveAction, saveFoldersInGraph, stripUntrustedSignIn, subFolder } from "../electron/save-policy.js";
+import {
+  copyKindForPath,
+  isAllowedWrittenPath,
+  isSafeSaveFolder,
+  isSafeSaveName,
+  isSafeToOpenPath,
+  numberedOwn,
+  saveAction,
+  saveFoldersInGraph,
+  stripUntrustedSignIn,
+  subFolder,
+} from "../electron/save-policy.js";
 
 test("a new file is just written, whatever the policy", () => {
   for (const p of ["replace-own", "number", "skip"]) assert.equal(saveAction(false, p, false), "write");
@@ -62,4 +73,24 @@ test("save names, folders, sub-folders, signIn stripping and open-path checks", 
   assert.equal(isSafeToOpenPath("/tmp/out/run.sh"), false);
   assert.equal(isSafeToOpenPath("/tmp/out/evil.command"), false);
   assert.equal(isSafeToOpenPath("/tmp/out/setup.exe"), false);
+});
+
+test("copy-output and drag-out path allow-list and copy kind checks", () => {
+  assert.equal(copyKindForPath("/out/photo.png"), "image");
+  assert.equal(copyKindForPath("/out/photo.JPEG"), "image");
+  assert.equal(copyKindForPath("/out/photo.webp"), "image");
+  assert.equal(copyKindForPath("/out/palette.css"), "text");
+  assert.equal(copyKindForPath("/out/report.json"), "text");
+  assert.equal(copyKindForPath("/out/icon.svg"), "text");
+  assert.equal(copyKindForPath("/out/clip.mp4"), null);
+  assert.equal(copyKindForPath("/out/doc.pdf"), null);
+
+  const allowed = new Set([path.resolve("/", "out", "photo.png")]);
+  const has = (p: string) => allowed.has(p);
+  assert.equal(isAllowedWrittenPath(path.resolve("/", "out", "photo.png"), has), true);
+  assert.equal(isAllowedWrittenPath(path.resolve("/", "out", "other.png"), has), false);
+  assert.equal(isAllowedWrittenPath(path.resolve("/", "etc", "passwd"), has), false);
+  assert.equal(isAllowedWrittenPath("relative.png", has), false);
+  assert.equal(isAllowedWrittenPath("", has), false);
+  assert.equal(isAllowedWrittenPath(path.resolve("/", "out", "sub", "..", "photo.png"), has), true);
 });

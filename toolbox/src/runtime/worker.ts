@@ -746,6 +746,9 @@ async function report(
   if (first?.kind === "grid" && changed) first = gridToImage(first);
   if (first?.kind === "image") await sendImage(first);
   else if (first?.kind === "text") msg.text = first.text.length > 20000 ? first.text.slice(0, 20000) + "\n…" : first.text;
+  if (msg.text === undefined && outputs.text?.kind === "text") {
+    msg.text = outputs.text.text.length > 20000 ? outputs.text.text.slice(0, 20000) + "\n…" : outputs.text.text;
+  }
   else if (first?.kind === "audio") {
     msg.info = first.about ?? [first.name, first.duration ? `${first.duration.toFixed(1)} s` : "", kb(first.bytes.byteLength)].filter(Boolean).join(" · ");
     const a = first;

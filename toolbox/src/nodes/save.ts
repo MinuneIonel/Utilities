@@ -13,6 +13,7 @@ export const TEXT_FILE: Record<string, { ext: string; mime: string }> = {
   ansi: { ext: "ans", mime: "text/plain" },
   svg: { ext: "svg", mime: "image/svg+xml" },
   json: { ext: "json", mime: "application/json" },
+  css: { ext: "css", mime: "text/css" },
 };
 
 const FORMATS: Record<string, { mime: string; ext: string }> = {

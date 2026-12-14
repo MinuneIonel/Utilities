@@ -51,7 +51,7 @@ async function runCase(c) {
   writeFileSync(file, JSON.stringify(graph([...c.chain, save(out)])));
   const app = await _electron.launch({
     executablePath: require("electron"),
-    args: [appDir, ...(process.platform === "linux" ? ["--no-sandbox"] : [])],
+    args: [appDir, `--user-data-dir=${path.join(tmp, "profile")}`, ...(process.platform === "linux" ? ["--no-sandbox"] : [])],
   });
   const errors = [];
   try {

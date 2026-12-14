@@ -191,8 +191,9 @@ try {
   await t.win.evaluate(() => localStorage.setItem("toolbox.mode", "simple"));
   await t.win.reload();
   await t.win.waitForSelector(".simple-home");
-  await t.win.click('.simple-tile[data-workflow="compress-folder"]');
-  await t.win.waitForSelector('.simple-form[data-workflow="compress-folder"]');
+  await t.win.click('.simple-tile[data-workflow="compress-image"]');
+  await t.win.waitForSelector('.simple-form[data-workflow="compress-image"]');
+  await t.win.click('.simple-input-modes button:has-text("Folder")');
   await t.win.click(".simple-input-folder button");
   const about = () => t.win.evaluate(() => document.querySelector(".simple-folder-about")?.textContent ?? "");
   let ok = false;
