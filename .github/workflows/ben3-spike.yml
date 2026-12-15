@@ -6,7 +6,7 @@ name: BEN3 spike
 on:
   push:
     branches: ["claude/project-thread-tck5i6"]
-    paths: ["spikes/ben3/**", ".github/workflows/ben3-spike.yml"]
+    paths: ["spikes/ben3/**", ".github/workflows/ben3-spike.yml", "toolbox/licenses/**"]
   workflow_dispatch:
 
 permissions:
@@ -61,6 +61,10 @@ jobs:
               out/ben3-512-fp16.onnx out/ben3-1024-fp16.onnx ben3-report.json
             mkdir -p spikes/ben3-results && cp out/report.json spikes/ben3-results/published-report.json
           fi
+      - name: Attach the license notices to the models prerelease
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload models-ben3-v1 -R "$GITHUB_REPOSITORY" --clobber toolbox/licenses/BEN3.md toolbox/licenses/DINOv3-LICENSE.md
       - name: Keep the comparison on the branch (artifacts can't be read from the review machine)
         run: |
           mkdir -p spikes/ben3-results
@@ -69,7 +73,8 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add spikes/ben3-results
-          git commit -m "BEN3 spike: comparison results" && git push origin HEAD:${GITHUB_REF_NAME}
+          git commit -m "BEN3 spike: comparison results" || exit 0
+          git pull --rebase origin ${GITHUB_REF_NAME} && git push origin HEAD:${GITHUB_REF_NAME}
       - uses: actions/upload-artifact@v4
         if: always()
         with:
