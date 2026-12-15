@@ -42,6 +42,25 @@ jobs:
           echo '```' >> $GITHUB_STEP_SUMMARY
           cat out/report.json compare/compare.json >> $GITHUB_STEP_SUMMARY 2>/dev/null || true
           echo '```' >> $GITHUB_STEP_SUMMARY
+      - name: Publish the fp16 models on the models-ben3-v1 prerelease (once)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh release view models-ben3-v1 -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "Already published; Toolbox pins those files' checksums."
+          else
+            printf '%s\n' \
+              "BEN3 background-removal model files for Toolbox's Remove background node (Best quality). Not an app release." \
+              "" \
+              "Converted to ONNX from [PramaLLC/BEN3](https://github.com/PramaLLC/BEN3) (Hugging Face commit 7b3e49e) with spikes/ben3/export.py: fp16 weights, fp32 compute, input 1x3xNxN ImageNet-normalised RGB, output one 0-1 mask." \
+              "" \
+              "License: BEN3 is MIT (Prama LLC). The weights contain Meta's DINOv3 encoder and are distributed under the DINOv3 License: https://ai.meta.com/resources/models-and-libraries/dinov3-license/ . Built with DINOv3." > notes.md
+            cp out/report.json ben3-report.json
+            gh release create models-ben3-v1 -R "$GITHUB_REPOSITORY" --prerelease --target "$GITHUB_SHA" \
+              --title "BEN3 models for Toolbox (v1)" --notes-file notes.md \
+              out/ben3-512-fp16.onnx out/ben3-1024-fp16.onnx ben3-report.json
+            mkdir -p spikes/ben3-results && cp out/report.json spikes/ben3-results/published-report.json
+          fi
       - name: Keep the comparison on the branch (artifacts can't be read from the review machine)
         run: |
           mkdir -p spikes/ben3-results
