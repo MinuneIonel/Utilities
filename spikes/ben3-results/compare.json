@@ -1,46 +1,46 @@
 {
   "Bicycle_in_Amsterdam.jpg": {
-    "isnet_cpu_s": 1.85,
-    "ben3_cpu_s": 9.6
+    "isnet_cpu_s": 0.86,
+    "ben3_cpu_s": 6.6
   },
   "Cat_November_2010-1a.jpg": {
-    "isnet_cpu_s": 1.04,
-    "ben3_cpu_s": 9.55
+    "isnet_cpu_s": 0.85,
+    "ben3_cpu_s": 6.47
   },
   "Felis_catus-cat_on_snow.jpg": {
-    "isnet_cpu_s": 0.93,
-    "ben3_cpu_s": 9.74
+    "isnet_cpu_s": 0.8,
+    "ben3_cpu_s": 6.07
   },
   "Golde33443.jpg": {
-    "isnet_cpu_s": 1.14,
-    "ben3_cpu_s": 9.34
+    "isnet_cpu_s": 0.76,
+    "ben3_cpu_s": 6.25
   },
   "Lionel_Messi_20180626.jpg": {
-    "isnet_cpu_s": 0.95,
-    "ben3_cpu_s": 9.42
+    "isnet_cpu_s": 0.77,
+    "ben3_cpu_s": 6.13
   },
   "Sunflower_from_Silesia2.jpg": {
-    "isnet_cpu_s": 0.95,
-    "ben3_cpu_s": 10.12
+    "isnet_cpu_s": 0.76,
+    "ben3_cpu_s": 6.13
   },
   "astronaut.png": {
-    "isnet_cpu_s": 0.94,
-    "ben3_cpu_s": 9.29
+    "isnet_cpu_s": 0.74,
+    "ben3_cpu_s": 6.12
   },
   "chelsea.png": {
-    "isnet_cpu_s": 0.95,
-    "ben3_cpu_s": 9.35
+    "isnet_cpu_s": 0.78,
+    "ben3_cpu_s": 9.82
   },
   "coffee.png": {
-    "isnet_cpu_s": 0.95,
-    "ben3_cpu_s": 9.7
+    "isnet_cpu_s": 1.38,
+    "ben3_cpu_s": 10.53
   },
   "hubble_deep_field.png": {
-    "isnet_cpu_s": 0.95,
-    "ben3_cpu_s": 9.32
+    "isnet_cpu_s": 1.36,
+    "ben3_cpu_s": 10.76
   },
   "rocket.png": {
-    "isnet_cpu_s": 0.94,
-    "ben3_cpu_s": 9.62
+    "isnet_cpu_s": 1.45,
+    "ben3_cpu_s": 10.83
   }
 }
