@@ -37,6 +37,12 @@ const CASES = [
     expect: { "white.png": "white", "mask.png": "mask" },
   },
   {
+    name: "Finest model (BEN3) cut-out and mask",
+    nodes: (o) => [["input.file", {}], ["image.removebg", { model: "finest" }], save("finest", o), save("finest-mask", o)],
+    edges: [[0, "image", 1, "image"], [1, "image", 2, "file"], [1, "mask", 3, "file"]],
+    expect: { "finest.png": "cutout", "finest-mask.png": "mask" },
+  },
+  {
     name: "Many photos keep their transparency",
     files: [photo, photo2],
     nodes: (o) => [["input.images", {}], ["image.removebg", { model: "fast" }], save("", o)],

@@ -46,7 +46,7 @@ function modelBytes(id: ModelId, onProgress?: Progress): Promise<Uint8Array> {
       fetcher
         ? fetcher(spec.file, onProgress)
         : // In a browser tab: straight from the release (the browser's cache keeps it).
-          fetch(MODEL_BASE + spec.file).then(async (r) => {
+          fetch((spec.base ?? MODEL_BASE) + spec.file).then(async (r) => {
             if (!r.ok) throw new Error(`Couldn't download the background model (${r.status})`);
             return new Uint8Array(await r.arrayBuffer());
           })
@@ -72,7 +72,7 @@ function session(id: ModelId, gpu: boolean, onProgress?: Progress): Promise<Load
         executionProviders: gpu ? ["webgpu"] : ["wasm"],
         graphOptimizationLevel: "all",
       });
-      // Release the raw 179 MB model buffer once the session has copied/compiled it.
+      // Release the raw model buffer (up to 216 MB) once the session has copied/compiled it.
       bytesCache.delete(id);
       return { session, gpu };
     })().catch((e: Error) => {

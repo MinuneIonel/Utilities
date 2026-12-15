@@ -2,14 +2,14 @@
 // model and cuts it out with a transparent background, a colour, or another picture
 // behind it. As a frame node it also works on every image of a list and every frame of a video.
 import type { ImageValue, NodeDef } from "../runtime/types";
-import { MODELS, composite, finishMask, maskImage, parseHex, type Fill, type ModelId } from "./remove-bg-core";
+import { MODELS, composite, finishMask, maskImage, modelId, parseHex, type Fill } from "./remove-bg-core";
 
 export const removeBackground: NodeDef = {
   type: "image.removebg",
   title: "Remove background",
   category: "image",
   description:
-    "Finds the subject (a person, an animal, a product) and removes everything behind it, leaving a transparent background; Save as PNG keeps it. Or fill the background with a colour, or wire in a picture to put behind the subject. The model runs on this computer: it downloads once the first time, then works offline.",
+    "Finds the subject (a person, an animal, a product) and removes everything behind it, leaving a transparent background; Save as PNG keeps it. Or fill the background with a colour, or wire in a picture to put behind the subject. The model runs on this computer: it downloads once the first time, then works offline. Finest is the cleanest on busy scenes (BEN3 by Prama LLC, built with DINOv3); its max-detail setting is for single photos, as it is several times slower.",
   inputs: [
     { key: "image", label: "Image", type: "image" },
     { key: "background", label: "New background", type: "image", optional: true },
@@ -25,6 +25,8 @@ export const removeBackground: NodeDef = {
       kind: "select",
       options: [
         { value: "best", label: `Best: sharp edges (${MODELS.best.mb} MB download)` },
+        { value: "finest", label: `Finest: cleanest on busy scenes (${MODELS.finest.mb} MB download)` },
+        { value: "finest-hd", label: `Finest, max detail: photos, slow (${MODELS["finest-hd"].mb} MB download)` },
         { value: "fast", label: `Fast: rougher edges (${MODELS.fast.mb} MB download)` },
       ],
     },
@@ -49,7 +51,7 @@ export const removeBackground: NodeDef = {
   async run(inputs, params, ctx) {
     const img = inputs.image as ImageValue;
     const bg = inputs.background as ImageValue | undefined;
-    const id: ModelId = params.model === "fast" ? "fast" : "best";
+    const id = modelId(params.model);
     const { predictMask } = await import("./remove-bg-model");
     const small = await predictMask(img, id, ctx.progress);
     const alpha = finishMask(

@@ -8,7 +8,7 @@ export interface Rgba {
   data: Uint8ClampedArray;
 }
 
-export type ModelId = "best" | "fast";
+export type ModelId = "best" | "fast" | "finest" | "finest-hd";
 
 export interface ModelSpec {
   /** The file's name, as published with rembg's models (and kept in Toolbox's folder). */
@@ -21,17 +21,35 @@ export interface ModelSpec {
   sigmoid: boolean;
   /** Download size, for the progress label. */
   mb: number;
+  /** Where the file is published, when it isn't with rembg's models. */
+  base?: string;
 }
 
+/** Toolbox's own release of the BEN3 models (converted to ONNX in spikes/ben3, see toolbox/licenses/BEN3.md). */
+export const BEN3_BASE = "https://github.com/MinuneIonel/Utilities/releases/download/models-ben3-v1/";
+
+const IMAGENET_MEAN: [number, number, number] = [0.485, 0.456, 0.406];
+const IMAGENET_STD: [number, number, number] = [0.229, 0.224, 0.225];
+
 /**
- * Both are general-purpose salient-object models (people, animals, products, cars),
- * Apache-2.0, converted to ONNX by the rembg project.
- * best: IS-Net (DIS) at 1024 px; fast: U²-Net small at 320 px.
+ * General-purpose salient-object models (people, animals, products, cars).
+ * best: IS-Net (DIS) at 1024 px; fast: U²-Net small at 320 px. Both Apache-2.0, converted
+ * to ONNX by the rembg project.
+ * finest / finest-hd: BEN3 (Prama LLC, MIT; its DINOv3 encoder is under the DINOv3 License),
+ * at 512 and 1024 px. Much cleaner on busy scenes; the ONNX graph applies the sigmoid and
+ * picks the best of BEN3's three candidate masks, so it returns one 0–1 mask.
  */
 export const MODELS: Record<ModelId, ModelSpec> = {
   best: { file: "isnet-general-use.onnx", size: 1024, mean: [0.485, 0.456, 0.406], std: [1, 1, 1], sigmoid: false, mb: 179 },
-  fast: { file: "u2netp.onnx", size: 320, mean: [0.485, 0.456, 0.406], std: [0.229, 0.224, 0.225], sigmoid: false, mb: 5 },
+  fast: { file: "u2netp.onnx", size: 320, mean: IMAGENET_MEAN, std: IMAGENET_STD, sigmoid: false, mb: 5 },
+  finest: { file: "ben3-512-fp16.onnx", size: 512, mean: IMAGENET_MEAN, std: IMAGENET_STD, sigmoid: false, mb: 216, base: BEN3_BASE },
+  "finest-hd": { file: "ben3-1024-fp16.onnx", size: 1024, mean: IMAGENET_MEAN, std: IMAGENET_STD, sigmoid: false, mb: 216, base: BEN3_BASE },
 };
+
+/** A saved graph's model choice; anything unknown is the Best model. */
+export function modelId(v: unknown): ModelId {
+  return typeof v === "string" && Object.hasOwn(MODELS, v) ? (v as ModelId) : "best";
+}
 
 /** Bilinear sample of one channel of an interleaved image (`ch` channels per pixel), clamped at the edges. */
 function bilinear(src: ArrayLike<number>, w: number, h: number, ch: number, c: number, x: number, y: number): number {

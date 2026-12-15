@@ -1,12 +1,10 @@
 # One-off spike: converts the open BEN3 background model to ONNX, checks the ONNX
 # matches PyTorch, and puts it next to Toolbox's current Best model on a few photos.
-# Runs on pushes to the spike branch that touch spikes/ben3; results are the run's artifacts.
+# The first run published the models-ben3-v1 prerelease that Toolbox's "Finest" model
+# downloads from; later runs leave those files alone. Run it by hand to redo the comparison.
 name: BEN3 spike
 
 on:
-  push:
-    branches: ["claude/project-thread-tck5i6"]
-    paths: ["spikes/ben3/**", ".github/workflows/ben3-spike.yml", "toolbox/licenses/**"]
   workflow_dispatch:
 
 permissions:

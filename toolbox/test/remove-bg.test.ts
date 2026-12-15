@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { MODELS, composite, finishMask, guidedRefine, maskFromOutput, maskImage, parseHex, resizeMask, toTensor, type Rgba } from "../src/nodes/remove-bg-core.ts";
+import { BEN3_BASE, MODELS, composite, finishMask, guidedRefine, maskFromOutput, maskImage, modelId, parseHex, resizeMask, toTensor, type Rgba } from "../src/nodes/remove-bg-core.ts";
 
 /** A w×h picture: a red square in the middle (side w/2) on blue. */
 function square(w: number, h = w): Rgba {
@@ -97,4 +97,34 @@ test("the mask output is grey and opaque; colours parse", () => {
   assert.deepEqual([...maskImage(new Uint8ClampedArray([7]), 1, 1)], [7, 7, 7, 255]);
   assert.deepEqual(parseHex("#0f8", [0, 0, 0]), [0, 255, 136]);
   assert.deepEqual(parseHex("nope", [1, 2, 3]), [1, 2, 3]);
+});
+
+test("saved graphs pick a known model, anything else is Best", () => {
+  assert.equal(modelId("finest"), "finest");
+  assert.equal(modelId("finest-hd"), "finest-hd");
+  assert.equal(modelId("fast"), "fast");
+  assert.equal(modelId(undefined), "best");
+  assert.equal(modelId("toString"), "best");
+});
+
+test("BEN3 (Finest) takes ImageNet-normalised input at 512 or 1024 and comes from Toolbox's release", () => {
+  for (const [id, n] of [["finest", 512], ["finest-hd", 1024]] as const) {
+    const spec = MODELS[id];
+    assert.equal(spec.size, n);
+    assert.deepEqual(spec.std, [0.229, 0.224, 0.225]);
+    assert.equal(spec.sigmoid, false);
+    assert.equal(spec.base, BEN3_BASE);
+    assert.ok(spec.file.startsWith(`ben3-${n}`));
+  }
+});
+
+test("the desktop app knows every model's size and checksum", async () => {
+  const { readFile } = await import("node:fs/promises");
+  const src = await readFile(new URL("../electron/models.js", import.meta.url), "utf8");
+  for (const spec of Object.values(MODELS)) {
+    const line = src.split("\n").find((l) => l.includes(`"${spec.file}"`));
+    assert.ok(line, `${spec.file} is missing from electron/models.js`);
+    assert.match(line, /sha256: "[0-9a-f]{64}"/, `${spec.file} has no pinned checksum`);
+    assert.match(line, /bytes: [1-9]\d+/);
+  }
 });
