@@ -27,17 +27,24 @@ const post = (m: WorkerMessage) => (self as unknown as Worker).postMessage(m);
 let model: Model | null = null;
 let pending: RestoreRequest | null = null;
 
-function gunzip(res: Response): Response {
-  if (!res.ok || !res.body) throw new Error(`${res.url}: HTTP ${res.status}`);
-  return new Response(res.body.pipeThrough(new DecompressionStream("gzip")));
+async function readMaybeGzip(res: Response): Promise<ArrayBuffer> {
+  if (!res.ok) throw new Error(`${res.url}: HTTP ${res.status}`);
+  const buf = await res.arrayBuffer();
+  const bytes = new Uint8Array(buf);
+  if (bytes.length >= 2 && bytes[0] === 0x1f && bytes[1] === 0x8b) {
+    return new Response(new Blob([bytes]).stream().pipeThrough(new DecompressionStream("gzip"))).arrayBuffer();
+  }
+  return buf;
 }
 
 async function load(url: string, neuralUrl: string): Promise<void> {
   const t0 = performance.now();
   const [text, neural] = await Promise.all([
-    fetch(url).then((r) => gunzip(r).text()),
+    fetch(url)
+      .then(readMaybeGzip)
+      .then((b) => new TextDecoder().decode(b)),
     fetch(neuralUrl)
-      .then((r) => gunzip(r).arrayBuffer())
+      .then(readMaybeGzip)
       .then(parseNeural)
       .catch(() => undefined),
   ]);
@@ -53,9 +60,13 @@ function run(req: RestoreRequest): void {
     return;
   }
   pending = null;
-  const t0 = performance.now();
-  const result = restore(req.text, model, { keepExisting: req.keepExisting, overrides: new Map(req.overrides) });
-  post({ type: "result", id: req.id, result, ms: performance.now() - t0 });
+  try {
+    const t0 = performance.now();
+    const result = restore(req.text, model, { keepExisting: req.keepExisting, overrides: new Map(req.overrides) });
+    post({ type: "result", id: req.id, result, ms: performance.now() - t0 });
+  } catch (err) {
+    post({ type: "error", message: err instanceof Error ? err.message : String(err) });
+  }
 }
 
 self.onmessage = (e: MessageEvent<RestoreRequest | LoadRequest>) => {

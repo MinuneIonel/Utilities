@@ -26,8 +26,9 @@ export function createPathSet(file, cap = 2000) {
     try {
       mkdirSync(path.dirname(file), { recursive: true });
       // Written next to it, then renamed, so a crash never leaves half a file.
-      writeFileSync(`${file}.part`, JSON.stringify([...paths]));
-      renameSync(`${file}.part`, file);
+      const part = `${file}.${process.pid}.part`;
+      writeFileSync(part, JSON.stringify([...paths]));
+      renameSync(part, file);
     } catch {
       // Not being able to remember isn't worth stopping for.
     }

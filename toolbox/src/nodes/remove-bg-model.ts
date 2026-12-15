@@ -12,13 +12,18 @@ export const MODEL_BASE = "https://github.com/danielgatis/rembg/releases/downloa
 
 let ortP: Promise<Ort> | undefined;
 function loadOrt() {
-  ortP ??= import("onnxruntime-web/webgpu").then((ort) => {
-    // Threads need SharedArrayBuffer (the desktop app turns it on); without it, the CPU path runs on one thread.
-    const threads = typeof SharedArrayBuffer !== "undefined" ? Math.min(8, navigator.hardwareConcurrency || 4) : 1;
-    ort.env.wasm.numThreads = threads;
-    ort.env.logLevel = "error";
-    return ort;
-  });
+  ortP ??= import("onnxruntime-web/webgpu")
+    .then((ort) => {
+      // Threads need SharedArrayBuffer (the desktop app turns it on); without it, the CPU path runs on one thread.
+      const threads = typeof SharedArrayBuffer !== "undefined" ? Math.min(8, navigator.hardwareConcurrency || 4) : 1;
+      ort.env.wasm.numThreads = threads;
+      ort.env.logLevel = "error";
+      return ort;
+    })
+    .catch((e) => {
+      ortP = undefined;
+      throw e;
+    });
   return ortP;
 }
 
@@ -67,6 +72,8 @@ function session(id: ModelId, gpu: boolean, onProgress?: Progress): Promise<Load
         executionProviders: gpu ? ["webgpu"] : ["wasm"],
         graphOptimizationLevel: "all",
       });
+      // Release the raw 179 MB model buffer once the session has copied/compiled it.
+      bytesCache.delete(id);
       return { session, gpu };
     })().catch((e: Error) => {
       sessions.delete(key);
@@ -90,11 +97,17 @@ export function predictMask(img: Rgba, id: ModelId, onProgress?: Progress): Prom
     const infer = async (gpu: boolean) => {
       const { session: s } = await session(id, gpu, onProgress);
       onProgress?.(-1, gpu ? "Finding the subject (GPU)…" : "Finding the subject (CPU)…");
-      const feeds = { [s.inputNames[0]]: new ort.Tensor("float32", input, [1, 3, spec.size, spec.size]) };
-      const out = await s.run(feeds);
-      const t = out[s.outputNames[0]];
-      const data = (await t.getData()) as Float32Array;
-      return maskFromOutput(data, spec);
+      const inputTensor = new ort.Tensor("float32", input, [1, 3, spec.size, spec.size]);
+      let out: Record<string, { getData(): Promise<unknown>; dispose?: () => void }> | undefined;
+      try {
+        out = (await s.run({ [s.inputNames[0]]: inputTensor })) as unknown as Record<string, { getData(): Promise<unknown>; dispose?: () => void }>;
+        const t = out[s.outputNames[0]];
+        const data = (await t.getData()) as Float32Array;
+        return maskFromOutput(data, spec);
+      } finally {
+        (inputTensor as unknown as { dispose?: () => void }).dispose?.();
+        if (out) for (const v of Object.values(out)) v?.dispose?.();
+      }
     };
     if (tryGpu) {
       try {
@@ -103,7 +116,9 @@ export function predictMask(img: Rgba, id: ModelId, onProgress?: Progress): Prom
         // No usable GPU (or a driver that rejects an operator): the CPU gives the same mask, only slower.
         console.warn("Remove background: WebGPU failed, using the CPU", e);
         gpuBroken = true;
+        const failed = sessions.get(`${id}:true`);
         sessions.delete(`${id}:true`);
+        void failed?.then(({ session: s }) => (s as unknown as { release?: () => Promise<void> }).release?.()).catch(() => undefined);
       }
     }
     return infer(false);

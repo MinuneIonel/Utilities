@@ -44,6 +44,11 @@ export function TopBar(p: TopBarProps) {
         </button>
         <button onClick={() => c.open()}>Open graph</button>
         <button onClick={() => c.save()}>Save graph</button>
+        {c.pinTool && (
+          <button className="pin-tool" onClick={() => c.pinTool()} title="Save this graph as a 1-click tool in Simple View">
+            Pin to Simple
+          </button>
+        )}
         <button className="undo" onClick={() => c.undo()} disabled={!p.canUndo} title={`Undo (${MOD}Z)`} aria-label="Undo">
           ↶
         </button>

@@ -91,10 +91,10 @@ function normalizeFlip(g: Geometry): Geometry {
 
 const toCropRectangle = (r: Rect) => ({ left: r.x, top: r.y, width: r.width, height: r.height });
 
-export function targetBitrate(job: VideoJob, seconds: number): number | undefined {
+export function targetBitrate(job: VideoJob, seconds: number, hasAudio = true): number | undefined {
   if (job.rate.mode === "bitrate") return job.rate.kbps * 1000;
   if (job.rate.mode === "size" && seconds > 0) {
-    const audio = job.audio === "keep" ? job.audioKbps * 1000 : 0;
+    const audio = hasAudio && job.audio === "keep" ? job.audioKbps * 1000 : 0;
     // Leave ~7% for container overhead and encoder overshoot.
     return Math.max(50_000, Math.floor((job.rate.megabytes * 8_000_000 * 0.93) / seconds - audio));
   }
@@ -135,7 +135,7 @@ async function mediabunnyVideo(file: Blob | (() => Source), info: VideoInfo, job
   const g = normalizeFlip(planGeometry(info.width, info.height, job, true));
   const full = g.crop.x === 0 && g.crop.y === 0 && g.crop.width === info.width && g.crop.height === info.height;
   const seconds = job.trim ? job.trim.end - job.trim.start : info.duration;
-  const bitrate = targetBitrate(job, seconds);
+  const bitrate = targetBitrate(job, seconds, info.hasAudio);
   const copy = job.rate.mode === "copy";
 
   const supported = format.getSupportedVideoCodecs();
@@ -146,45 +146,50 @@ async function mediabunnyVideo(file: Blob | (() => Source), info: VideoInfo, job
   const quality = bitrate ? new Quality({ bitrate }) : job.rate.mode === "quality" ? new Quality(job.rate.level) : undefined;
 
   const input = new Input({ source: file instanceof Blob ? new BlobSource(file) : file(), formats: ALL_FORMATS });
-  const target = opts.target?.() ?? new BufferTarget();
-  const output = new Output({ format, target });
-  const conversion = await Conversion.init({
-    input,
-    output,
-    tracks: "primary",
-    showWarnings: false,
-    trim: job.trim ? { start: job.trim.start, end: job.trim.end } : undefined,
-    video: {
-      codec,
-      width: g.width,
-      height: g.height,
-      fit: "fill",
-      crop: full ? undefined : toCropRectangle(cropInTransformedSpace(g, info.width, info.height)),
-      rotate: g.rotate,
-      flip: g.flipH,
-      allowTransformationMetadata: false,
-      frameRate: job.fps > 0 ? job.fps : undefined,
-      quality,
-      forceTranscode: !copy,
-    },
-    audio:
-      job.audio === "remove"
-        ? { discard: true }
-        : { quality: copy ? undefined : new Quality({ bitrate: job.audioKbps * 1000 }) },
-  });
-  if (!conversion.isValid) {
-    const why = conversion.discardedTracks.map((d) => `${d.track.type}: ${d.reason}`).join(", ");
-    throw new Error(`Mediabunny can't do this conversion (${why}).`);
-  }
-  const onAbort = () => void conversion.cancel().catch(() => undefined);
-  opts.signal?.addEventListener("abort", onAbort);
-  conversion.onProgress = (p) => opts.onProgress?.({ fraction: p, label: "Encoding (WebCodecs)" });
   try {
-    await conversion.execute();
+    const target = opts.target?.() ?? new BufferTarget();
+    const output = new Output({ format, target });
+    const conversion = await Conversion.init({
+      input,
+      output,
+      tracks: "primary",
+      showWarnings: false,
+      trim: job.trim ? { start: job.trim.start, end: job.trim.end } : undefined,
+      video: {
+        codec,
+        width: g.width,
+        height: g.height,
+        fit: "fill",
+        crop: full ? undefined : toCropRectangle(cropInTransformedSpace(g, info.width, info.height)),
+        rotate: g.rotate,
+        flip: g.flipH,
+        allowTransformationMetadata: false,
+        frameRate: job.fps > 0 ? job.fps : undefined,
+        quality,
+        forceTranscode: !copy,
+      },
+      audio:
+        job.audio === "remove"
+          ? { discard: true }
+          : { quality: copy ? undefined : new Quality({ bitrate: job.audioKbps * 1000 }) },
+    });
+    if (!conversion.isValid) {
+      const why = conversion.discardedTracks.map((d) => `${d.track.type}: ${d.reason}`).join(", ");
+      throw new Error(`Mediabunny can't do this conversion (${why}).`);
+    }
+    if (opts.signal?.aborted) throw new DOMException("Canceled", "AbortError");
+    const onAbort = () => void conversion.cancel().catch(() => undefined);
+    opts.signal?.addEventListener("abort", onAbort);
+    conversion.onProgress = (p) => opts.onProgress?.({ fraction: p, label: "Encoding (WebCodecs)" });
+    try {
+      await conversion.execute();
+    } finally {
+      opts.signal?.removeEventListener("abort", onAbort);
+    }
+    const meta = VIDEO_CONTAINERS[container];
+    const bytes = target instanceof BufferTarget ? new Uint8Array(target.buffer!) : new Uint8Array(0);
+    return { bytes, streamed: !(target instanceof BufferTarget) || undefined, mime: meta.mime, ext: meta.ext, width: g.width, height: g.height, via: `Mediabunny · ${codec}` };
   } finally {
-    opts.signal?.removeEventListener("abort", onAbort);
+    input.dispose?.();
   }
-  const meta = VIDEO_CONTAINERS[container];
-  const bytes = target instanceof BufferTarget ? new Uint8Array(target.buffer!) : new Uint8Array(0);
-  return { bytes, streamed: !(target instanceof BufferTarget) || undefined, mime: meta.mime, ext: meta.ext, width: g.width, height: g.height, via: `Mediabunny · ${codec}` };
 }

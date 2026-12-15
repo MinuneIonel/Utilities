@@ -33,6 +33,7 @@ const ctx2d = (c: AnyCanvas, opts?: CanvasRenderingContext2DSettings) =>
 export class Renderer {
   private atlas = makeCanvas();
   private colorCanvas = makeCanvas();
+  private inkCanvas = makeCanvas(32, 40);
   private key = "";
   private cached: Layout | null = null;
   private inkCache = new Map<string, number>();
@@ -90,11 +91,12 @@ export class Renderer {
     const k = `${font}|${ch}`;
     const hit = this.inkCache.get(k);
     if (hit !== undefined) return hit;
-    const c = makeCanvas(32, 40);
-    const g = ctx2d(c, { willReadFrequently: true });
+    const g = ctx2d(this.inkCanvas, { willReadFrequently: true });
+    g.clearRect(0, 0, 32, 40);
     g.font = font;
     g.textAlign = "center";
     g.textBaseline = "middle";
+    g.fillStyle = "#000";
     g.fillText(ch, 16, 20);
     const d = g.getImageData(0, 0, 32, 40).data;
     let sum = 0;

@@ -1,5 +1,5 @@
-import type { Grid } from "./convert";
-import type { Settings } from "./settings";
+import type { Grid } from "./convert.ts";
+import type { Settings } from "./settings.ts";
 
 export function toText(g: Grid, glyphs: string[]): string {
   const lines: string[] = [];
@@ -33,7 +33,10 @@ function runs(g: Grid, glyphs: string[], r: number, colored: boolean): Run[] {
   return out;
 }
 
-const esc = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+const stripControl = (s: string) => s.replace(/[\x00-\x1f\x7f-\x9f]/g, "");
+const safeHex = (v: string, fallback = "#f2f2f2") => (/^#[0-9a-f]{6}$/i.test(v) ? v : fallback);
+const safeBg = (v: string) => (v === "transparent" ? "transparent" : safeHex(v, "#000000"));
+const esc = (s: string) => stripControl(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 const hex = (rgb: [number, number, number]) => "#" + rgb.map((v) => v.toString(16).padStart(2, "0")).join("");
 
 export function toHtml(g: Grid, glyphs: string[], s: Settings, fontFamily: string): string {
@@ -46,12 +49,14 @@ export function toHtml(g: Grid, glyphs: string[], s: Settings, fontFamily: strin
         .join(""),
     );
   }
-  const bg = s.bg === "transparent" ? "transparent" : s.bg;
+  const bg = safeBg(s.bg);
+  const fg = safeHex(s.fg);
+  const family = stripControl(fontFamily).replace(/[";{}<>]/g, "'");
   return `<!doctype html>
 <html><head><meta charset="utf-8"><title>${esc(s.name)}</title>
 <style>
 body{margin:0;background:${bg};display:grid;place-items:center;min-height:100vh}
-pre{margin:0;padding:16px;color:${s.fg};font:${s.bold ? "bold " : ""}${s.fontSize}px/${s.lineHeight} ${fontFamily.replace(/"/g, "'")}}
+pre{margin:0;padding:16px;color:${fg};font:${s.bold ? "bold " : ""}${s.fontSize}px/${s.lineHeight} ${family}}
 </style></head><body><pre>${body.join("\n")}</pre></body></html>
 `;
 }
@@ -59,15 +64,18 @@ pre{margin:0;padding:16px;color:${s.fg};font:${s.bold ? "bold " : ""}${s.fontSiz
 /** Text with 24-bit ANSI color codes, for `cat` in a terminal. */
 export function toAnsi(g: Grid, glyphs: string[], s: Settings): string {
   const fg = (rgb: number[]) => `\x1b[38;2;${rgb[0]};${rgb[1]};${rgb[2]}m`;
-  const parse = (h: string) => [1, 3, 5].map((i) => parseInt(h.slice(i, i + 2), 16));
-  const bg = s.bg === "transparent" ? "" : `\x1b[48;2;${parse(s.bg).join(";")}m`;
+  const parse = (h: string) => {
+    const clean = safeHex(h);
+    return [1, 3, 5].map((i) => parseInt(clean.slice(i, i + 2), 16));
+  };
+  const bg = s.bg === "transparent" ? "" : `\x1b[48;2;${parse(safeBg(s.bg)).join(";")}m`;
   const lines: string[] = [];
   for (let r = 0; r < g.rows; r++) {
     let line = bg;
     if (s.colorMode === "color") {
-      for (const run of runs(g, glyphs, r, true)) line += (run.rgb ? fg(run.rgb) : "") + run.text;
+      for (const run of runs(g, glyphs, r, true)) line += (run.rgb ? fg(run.rgb) : "") + stripControl(run.text);
     } else {
-      line += fg(parse(s.fg)) + runs(g, glyphs, r, false).map((x) => x.text).join("");
+      line += fg(parse(s.fg)) + stripControl(runs(g, glyphs, r, false).map((x) => x.text).join(""));
     }
     lines.push(line + "\x1b[0m");
   }
@@ -85,9 +93,11 @@ export function toSvg(g: Grid, glyphs: string[], s: Settings, fontFamily: string
     const spans = rr.map((run) => (run.rgb ? `<tspan fill="${hex(run.rgb)}">${esc(run.text)}</tspan>` : esc(run.text))).join("");
     rows.push(`<text y="${((r + 0.5) * cellH).toFixed(2)}" textLength="${W}" lengthAdjust="spacing">${spans}</text>`);
   }
-  const bg = s.bg === "transparent" ? "" : `<rect width="100%" height="100%" fill="${s.bg}"/>`;
+  const bgColor = safeBg(s.bg);
+  const bg = bgColor === "transparent" ? "" : `<rect width="100%" height="100%" fill="${bgColor}"/>`;
+  const fgColor = safeHex(s.fg);
   return `<svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="${H}" viewBox="0 0 ${W} ${H}">
-${bg}<g fill="${s.fg}" font-family="${esc(fontFamily).replace(/"/g, "'")}" font-size="${s.fontSize}"${s.bold ? ' font-weight="bold"' : ""} dominant-baseline="central" xml:space="preserve">
+${bg}<g fill="${fgColor}" font-family="${esc(fontFamily).replace(/"/g, "'")}" font-size="${s.fontSize}"${s.bold ? ' font-weight="bold"' : ""} dominant-baseline="central" xml:space="preserve" style="white-space:pre">
 ${rows.join("\n")}
 </g></svg>
 `;

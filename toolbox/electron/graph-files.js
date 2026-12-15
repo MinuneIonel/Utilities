@@ -25,8 +25,9 @@ export function createRecent(file, cap = 10) {
     try {
       mkdirSync(path.dirname(file), { recursive: true });
       // Written next to it, then renamed, so a crash never leaves half a file.
-      writeFileSync(`${file}.part`, JSON.stringify(list));
-      renameSync(`${file}.part`, file);
+      const part = `${file}.${process.pid}.part`;
+      writeFileSync(part, JSON.stringify(list));
+      renameSync(part, file);
     } catch {
       // Not being able to remember isn't worth stopping for.
     }
@@ -57,6 +58,24 @@ export function createRecent(file, cap = 10) {
 export function graphPathsIn(argv, cwd) {
   if (argv.some((a) => a === "--run" || (typeof a === "string" && a.startsWith("--run=")))) return [];
   return argv.filter((a) => typeof a === "string" && !a.startsWith("-") && /\.toolbox$/i.test(a)).map((a) => path.resolve(cwd, a));
+}
+
+const MEDIA_OPEN_EXT = /\.(png|jpe?g|webp|avif|gif|heic|heif|bmp|tiff?|mp4|m4v|mov|webm|mkv|avi|mp3|wav|flac|m4a|ogg|opus|aac|pdf|txt|md|csv|srt)$/i;
+
+/** Whether a file path opened from Finder/Explorer/Dock is a Toolbox graph file. */
+export function isGraphPath(p) {
+  return typeof p === "string" && /\.toolbox$/i.test(p);
+}
+
+/** Whether a file path opened from Finder/Explorer/Dock is a supported media/document file. */
+export function isMediaPath(p) {
+  return typeof p === "string" && MEDIA_OPEN_EXT.test(p);
+}
+
+/** Non-.toolbox media files passed on the command line (e.g. Explorer "Open With"). */
+export function mediaPathsIn(argv, cwd) {
+  if (argv.some((a) => a === "--run" || (typeof a === "string" && a.startsWith("--run=")))) return [];
+  return argv.filter((a) => typeof a === "string" && !a.startsWith("-") && isMediaPath(a)).map((a) => path.resolve(cwd, a));
 }
 
 /** How a recent file is listed in the menu: its name, then the folder it's in (with ~ for the home folder). */

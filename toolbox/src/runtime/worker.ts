@@ -223,7 +223,7 @@ const cameras = new Map<string, Feed>();
 const WORKER = Math.random().toString(36).slice(2, 8);
 
 type AnyResult = ToolResult | KeptResult;
-const toolCalls = new Map<string, { resolve(r: AnyResult): void; reject(e: Error): void; onProgress?(f: number, l?: string): void }>();
+const toolCalls = new Map<string, { resolve(r: AnyResult): void; reject(e: Error): void; onProgress?(f: number, l?: string): void; cleanup?(): void }>();
 let toolCallN = 0;
 const toolWrites = new Map<number, { resolve(): void; reject(e: Error): void }>();
 let toolWriteN = 0;
@@ -231,8 +231,9 @@ let toolWriteN = 0;
 /** Starts a native tool call and returns its id; the result arrives as a tool-result message. */
 function callTool(kind: "tool-run" | "tool-open", tool: NativeTool, args: string[], files: Record<string, ToolFile>, opts: ToolOptions, done: { resolve(r: AnyResult): void; reject(e: Error): void }) {
   const callId = `t${WORKER}.${++toolCallN}`;
-  toolCalls.set(callId, { ...done, onProgress: opts.onProgress });
-  opts.signal?.addEventListener("abort", () => post({ type: "tool-cancel", callId }), { once: true });
+  const onAbort = () => post({ type: "tool-cancel", callId });
+  opts.signal?.addEventListener("abort", onAbort, { once: true });
+  toolCalls.set(callId, { ...done, onProgress: opts.onProgress, cleanup: () => opts.signal?.removeEventListener("abort", onAbort) });
   post({ type: kind, callId, tool, args, files, keep: opts.keep || undefined });
   return callId;
 }
@@ -357,6 +358,7 @@ self.onmessage = (e: MessageEvent<ToWorker>) => {
   else if (msg.type === "cancel") {
     renderCancelled = true;
     renderAbort.abort();
+    stopDownloads();
     for (const f of cameras.values()) f.setSound(undefined);
   } else if (msg.type === "cam-frame") {
     let feed = cameras.get(msg.id);
@@ -364,6 +366,7 @@ self.onmessage = (e: MessageEvent<ToWorker>) => {
     feed.push(bitmapToImage(msg.bitmap), msg.t);
   } else if (msg.type === "cam-stop") {
     for (const f of cameras.values()) f.stop();
+    cameras.clear();
   } else if (msg.type === "cam-rec") {
     let feed = cameras.get(msg.id);
     if (!feed) cameras.set(msg.id, (feed = new Feed()));
@@ -448,6 +451,7 @@ self.onmessage = (e: MessageEvent<ToWorker>) => {
   } else if (msg.type === "tool-result") {
     const call = toolCalls.get(msg.callId);
     toolCalls.delete(msg.callId);
+    call?.cleanup?.();
     if (msg.result) call?.resolve(msg.result as AnyResult);
     else call?.reject(new Error(msg.error ?? "The tool failed"));
   } else if (msg.type === "tool-written") {
@@ -467,6 +471,7 @@ self.onmessage = (e: MessageEvent<ToWorker>) => {
       // Render needs the whole computer. (The window stops playback itself when the graph changes:
       // a webcam elsewhere in the graph asks for previews all the time without changing anything.)
       stopPlay();
+      stripAbort.abort();
       renderCancelled = false;
       renderAbort = new AbortController();
     }
@@ -587,7 +592,7 @@ const imageBitmap = (img: ImageValue) => createImageBitmap(new ImageData(img.dat
 
 async function sendStrip(msg: Extract<ToWorker, { type: "strip" }>, signal: AbortSignal) {
   const { reqId } = msg;
-  const ctx = { mode: "preview" as const, assets, cameras };
+  const ctx = { mode: "preview" as const, assets, cameras, scope: msg.scope };
   // The preview that ran before left these in the cache, so this is quick.
   const results = await evaluate(msg.graph, { registry: REGISTRY, ctx, cache, converters: CONVERTERS, scope: msg.scope, cancelled: () => signal.aborted });
   if (signal.aborted) return;
@@ -741,6 +746,9 @@ async function report(
   if (first?.kind === "grid" && changed) first = gridToImage(first);
   if (first?.kind === "image") await sendImage(first);
   else if (first?.kind === "text") msg.text = first.text.length > 20000 ? first.text.slice(0, 20000) + "\n…" : first.text;
+  if (msg.text === undefined && outputs.text?.kind === "text") {
+    msg.text = outputs.text.text.length > 20000 ? outputs.text.text.slice(0, 20000) + "\n…" : outputs.text.text;
+  }
   else if (first?.kind === "audio") {
     msg.info = first.about ?? [first.name, first.duration ? `${first.duration.toFixed(1)} s` : "", kb(first.bytes.byteLength)].filter(Boolean).join(" · ");
     const a = first;

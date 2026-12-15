@@ -32,7 +32,7 @@ const graph = (withSave) => ({
   ],
 });
 
-const app = await _electron.launch({ executablePath: require("electron"), args: [appDir, ...(process.platform === "linux" ? ["--no-sandbox"] : [])] });
+const app = await _electron.launch({ executablePath: require("electron"), args: [appDir, `--user-data-dir=${path.join(tmp, "profile")}`, ...(process.platform === "linux" ? ["--no-sandbox"] : [])] });
 try {
   const win = await app.firstWindow();
   await win.waitForSelector(".canvas", { state: "attached" });

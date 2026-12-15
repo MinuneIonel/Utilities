@@ -9,15 +9,28 @@ import { RuntimeContext, type ToolFlowNode } from "./context";
 import { AsciiPanel } from "./AsciiPanel";
 import { DitherPanel } from "./DitherPanel";
 
-/** A text box that only applies its value on Enter or when it loses focus (for links that start downloads). */
-function CommitInput({ value, set, placeholder }: { value: string; set: (v: string) => void; placeholder?: string }) {
+/** A text box that only applies its value on Enter (or blur for multiline) — for links that start downloads. */
+function CommitInput({ value, set, placeholder, multiline, label }: { value: string; set: (v: string) => void; placeholder?: string; multiline?: boolean; label?: string }) {
   const [draft, setDraft] = useState(value);
   useEffect(() => setDraft(value), [value]);
+  if (multiline)
+    return (
+      <textarea
+        rows={6}
+        value={draft}
+        placeholder={placeholder}
+        spellCheck={false}
+        aria-label={label}
+        onChange={(e) => setDraft(e.target.value)}
+        onBlur={() => draft !== value && set(draft)}
+      />
+    );
   return (
     <input
       type="text"
       value={draft}
       placeholder={placeholder}
+      aria-label={label}
       onChange={(e) => setDraft(e.target.value)}
       onBlur={() => draft !== value && set(draft)}
       onKeyDown={(e) => e.key === "Enter" && (e.target as HTMLInputElement).blur()}
@@ -140,6 +153,7 @@ function PresetBar({ def, params, apply }: { def: NodeDef; params: Params; apply
  */
 function NumberBox({ def, value, set, className = "num" }: { def: NumberParam; value: number; set: (v: number) => void; className?: string }) {
   const [draft, setDraft] = useState<string | null>(null);
+  useEffect(() => setDraft(null), [value]);
   const commit = () => {
     if (draft === null) return;
     const v = Number(draft);
@@ -177,6 +191,7 @@ function NumberBox({ def, value, set, className = "num" }: { def: NumberParam; v
  */
 function TimeBox({ value, set, className = "time" }: { value: number; set: (v: number) => void; className?: string }) {
   const [draft, setDraft] = useState<string | null>(null);
+  useEffect(() => setDraft(null), [value]);
   const shown = formatTime(Number.isFinite(value) ? value : 0);
   const commit = () => {
     if (draft === null) return;
@@ -354,10 +369,10 @@ export function Field({ def, value, set, facts, params, fallback }: { def: Param
       return (
         <div className="field">
           <Top label={def.label} />
-          {def.multiline ? (
-            <textarea rows={10} value={String(value ?? "")} onChange={(e) => set(e.target.value)} spellCheck={false} aria-label={def.label} />
-          ) : def.commit ? (
-            <CommitInput value={String(value ?? "")} set={set} placeholder={def.placeholder} />
+          {def.commit ? (
+            <CommitInput value={String(value ?? "")} set={set} placeholder={def.placeholder} multiline={def.multiline} label={def.label} />
+          ) : def.multiline ? (
+            <textarea rows={6} value={String(value ?? "")} placeholder={def.placeholder} onChange={(e) => set(e.target.value)} spellCheck={false} aria-label={def.label} />
           ) : (
             <input type="text" value={String(value ?? "")} placeholder={def.placeholder} onChange={(e) => set(e.target.value)} aria-label={def.label} />
           )}
@@ -391,7 +406,7 @@ export function Inspector({ node, onParams, onForgetDone }: { node: ToolFlowNode
   const set = (key: string) => (v: unknown) => onParams(node.id, { [key]: v });
   const shown = def.params.filter((d) => def.visible?.(d.key, p) ?? true);
   const field = (d: ParamDef) => {
-    if (d.kind !== "custom") return <Field key={d.key} def={d} value={p[d.key]} set={set(d.key)} facts={facts} params={p} fallback={defaults[d.key]} />;
+    if (d.kind !== "custom") return <Field key={`${node.id}:${d.key}`} def={d} value={p[d.key]} set={set(d.key)} facts={facts} params={p} fallback={defaults[d.key]} />;
     if (def.type === "dither.recipe") return <DitherPanel key={node.id} value={p.recipe} onChange={set("recipe")} />;
     if (def.type === "ascii.convert") return <AsciiPanel key={node.id} value={p.settings} onChange={set("settings")} />;
     return null;
@@ -402,7 +417,7 @@ export function Inspector({ node, onParams, onForgetDone }: { node: ToolFlowNode
     <aside className="inspector">
       <h2>{def.title}</h2>
       <p className="hint">{def.description}</p>
-      {hasPresets(def) && <PresetBar key={def.type} def={def} params={p} apply={(patch) => onParams(node.id, patch)} />}
+      {hasPresets(def) && <PresetBar key={node.id} def={def} params={p} apply={(patch) => onParams(node.id, patch)} />}
       {def.type === "input.folder" && (
         <FolderField value={String(p.folder || "")} empty="None yet" browser="Folders work in the desktop app" choose={() => bridge!.chooseInputFolder()} set={(f) => onParams(node.id, { folder: f })} />
       )}

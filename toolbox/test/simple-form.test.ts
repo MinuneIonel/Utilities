@@ -1,13 +1,18 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
+  availableInputModes,
   formProblems,
   inputProblem,
   previewNode,
+  readPrefs,
   readSettings,
+  recordRecent,
   settingsOf,
   settingsPatches,
   startMode,
+  toggleHide,
+  togglePin,
   validValue,
   type FormNodeDef,
   type WorkflowForm,
@@ -155,4 +160,73 @@ test("new people start in Simple view; people with a graph stay in Graph view; t
   assert.equal(startMode("simple", true), "simple");
   assert.equal(startMode("graph", false), "graph");
   assert.equal(startMode("bogus", false), "simple");
+});
+
+test("mutually exclusive fields only count those visible at the same time", () => {
+  const splitDef: FormNodeDef = {
+    kind: "job",
+    params: [
+      { key: "mode", label: "Split", kind: "select", options: [{ value: "every", label: "Every" }, { value: "count", label: "Count" }, { value: "at", label: "At" }, { value: "parts", label: "Parts" }] },
+      { key: "every", label: "Every", kind: "number", min: 1, max: 600, step: 1 },
+      { key: "count", label: "Count", kind: "number", min: 2, max: 20, step: 1 },
+      { key: "at", label: "At", kind: "text" },
+      { key: "parts", label: "Parts", kind: "text" },
+    ],
+    defaults: () => ({ mode: "every", every: 30, count: 2, at: "", parts: "" }),
+    visible: (k, p) => k === "mode" || k === p.mode,
+  };
+  const defs = (t: string) => (t === "media.split" ? splitDef : defOf(t));
+  const form: WorkflowForm = {
+    input: { node: 0, kind: "file" },
+    fields: [
+      { node: 1, param: "mode" },
+      { node: 1, param: "every" },
+      { node: 1, param: "count" },
+      { node: 1, param: "at" },
+      { node: 1, param: "parts" },
+    ],
+    action: "Split",
+    topic: "video",
+  };
+  assert.deepEqual(formProblems(form, ["input.file", "media.split", "output.save-file"], defs), []);
+});
+
+test("unified input variants validate and respect desktop availability", () => {
+  const folderDef: FormNodeDef = { kind: "frame", params: [], defaults: () => ({ folder: "", kind: "images" }) };
+  const defs = (t: string) => (t === "input.folder" ? folderDef : defOf(t));
+  const unified: WorkflowForm = {
+    ...compress,
+    input: {
+      node: 0,
+      kind: "file",
+      variants: {
+        files: { type: "input.images" },
+        folder: { type: "input.folder", params: { kind: "images" } },
+      },
+    },
+  };
+  assert.deepEqual(formProblems(unified, chain, defs), []);
+  assert.deepEqual(availableInputModes(unified, true), ["file", "files", "folder"]);
+  assert.deepEqual(availableInputModes(unified, false), ["file", "files"]);
+
+  const brokenVariant: WorkflowForm = {
+    ...compress,
+    input: { node: 0, kind: "file", variants: { files: { type: "input.file" }, folder: { type: "input.nope" } } },
+  };
+  const errs = formProblems(brokenVariant, chain, defs).join(" ");
+  assert.match(errs, /files variant needs input\.file to have assetIds/);
+  assert.match(errs, /folder variant points at input\.nope/);
+});
+
+test("SimpleHome preferences: pin, hide, and recent capped at 6", () => {
+  let p = readPrefs(null);
+  assert.deepEqual(p, { pinned: [], recent: [], hidden: [] });
+  for (const id of ["a", "b", "c", "d", "e", "f", "g", "b"]) p = recordRecent(p, id);
+  assert.deepEqual(p.recent, ["b", "g", "f", "e", "d", "c"]);
+  p = togglePin(p, "a");
+  assert.deepEqual(p.pinned, ["a"]);
+  p = toggleHide(p, "a");
+  assert.deepEqual(p.hidden, ["a"]);
+  assert.deepEqual(p.pinned, []);
+  assert.deepEqual(readPrefs(JSON.stringify(p)), p);
 });

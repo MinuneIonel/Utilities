@@ -194,8 +194,8 @@ try {
   check("A workflow opens in a new tab named after it", (await t.names()) === "alpha, Video to GIF, beta" && (await t.active()) === "Video to GIF", await t.names());
   const before = await t.win.locator(".react-flow__node").count();
   await t.menu("workflows");
-  await t.win.hover('.node-menu-list li:has-text("Compress an image")');
-  await t.win.click('.node-menu-list li:has-text("Compress an image") button.insert');
+  await t.win.hover('.node-menu-list li:has-text("Compress images")');
+  await t.win.click('.node-menu-list li:has-text("Compress images") button.insert');
   await t.win.waitForTimeout(1000);
   const after = await t.win.locator(".react-flow__node").count();
   check("Insert puts a workflow into the graph on screen instead", (await t.tabs()).length === 3 && after > before, `${before} → ${after} nodes; ${await t.names()}`);

@@ -50,3 +50,20 @@ test("the newest published Toolbox release, skipping drafts, prereleases and oth
   assert.equal(newestRelease(list, "0.3.0", "linux", "x64"), null);
   assert.equal(newestRelease(list, "0.2.0", "darwin", "x64")?.asset?.name, "Toolbox-0.3.0-mac-x64.dmg");
 });
+
+test("rejects traversal in tag_name and asset name, and picks highest semver regardless of order", () => {
+  const evil = [
+    release("toolbox-v1.0.0/../../evil"),
+    release("toolbox-v0.2.5"),
+    release("toolbox-v0.3.1"),
+  ];
+  assert.equal(newestRelease(evil, "0.2.0", "darwin", "arm64")?.version, "0.3.1");
+  const badAsset = release("toolbox-v0.4.0", {
+    assets: [
+      { name: "../Toolbox-0.4.0-mac-arm64.dmg", size: 10, browser_download_url: "https://example.com/a.dmg" },
+      { name: "Toolbox-0.4.0-linux-x86_64.AppImage", size: 10, browser_download_url: "http://example.com/a.AppImage" },
+    ],
+  });
+  assert.equal(pickAsset(badAsset, "darwin", "arm64"), null);
+  assert.equal(pickAsset(badAsset, "linux", "x64"), null);
+});

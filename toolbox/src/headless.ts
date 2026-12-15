@@ -1,6 +1,7 @@
 // A graph run from the command line (Toolbox --run), in a hidden window: the same graph worker and
 // the same Save path as the app, with no canvas. main.tsx comes here instead of showing the app
 // when the page is loaded with ?headless=1. The main process prints what this reports and exits.
+import { doneKey, splitSub } from "./folder-input";
 import { readGraph } from "./graphs";
 import { prepareRun, nodeLabel, progressStep, RunError, type NodeInfo, type RunRequest, type RunResult } from "./headless-plan";
 import { REGISTRY } from "./nodes";
@@ -50,6 +51,7 @@ async function run(req: RunRequest, log: (line: string) => void): Promise<RunRes
       log(`[${label(p.id)}] ${step < 0 ? "working" : `${step}%`}${p.label ? ` ${p.label}` : ""}`);
     },
   );
+  client.doneKeyOf = (_s, nodeId) => doneKey(req.graphPath, nodeId);
 
   // The files the graph names, read from disk as when it opens in a tab.
   const { found, missing } = await readGraphFiles(graph, (id, blob, path) => client.addAsset(id, blob, path));
@@ -73,12 +75,16 @@ async function run(req: RunRequest, log: (line: string) => void): Promise<RunRes
     const opts = { exists: (node?.params.exists as ExistsPolicy | undefined) ?? "replace-own", own };
     for (const f of list) {
       try {
-        const r = await saveFile(f.name, f.mime, f.data, folder, opts);
+        const { sub, base } = splitSub(f.name);
+        const r = await saveFile(base, f.mime, f.data, folder, sub && folder ? { ...opts, sub } : opts);
         if (r) files.push({ nodeId, path: r.path, kept: r.kept });
       } catch (e) {
         saveError ||= `${label(nodeId)}: ${(e as Error).message.replace(/^Error invoking remote method '[^']+': (Error: )?/, "")}`;
       }
     }
+  }
+  if (files.length > 0 && result.folders?.length) {
+    for (const f of result.folders) await client.markDone(SCOPE, f.nodeId, f.done).catch(() => undefined);
   }
 
   const first = [...failed][0];

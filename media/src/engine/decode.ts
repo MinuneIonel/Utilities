@@ -13,15 +13,17 @@ export async function decodeImage(file: Blob): Promise<RGBAImage> {
   } catch {
     throw new Error("This browser can't decode this image format.");
   }
-  const { width, height } = bmp;
-  if (width > MAX_DECODE || height > MAX_DECODE) {
+  try {
+    const { width, height } = bmp;
+    if (width > MAX_DECODE || height > MAX_DECODE) {
+      throw new Error(`Image is too large (${width}×${height}).`);
+    }
+    const canvas = new OffscreenCanvas(width, height);
+    const ctx = canvas.getContext("2d", { willReadFrequently: true })!;
+    ctx.drawImage(bmp, 0, 0);
+    const img = ctx.getImageData(0, 0, width, height);
+    return { width, height, data: img.data };
+  } finally {
     bmp.close();
-    throw new Error(`Image is too large (${width}×${height}).`);
   }
-  const canvas = new OffscreenCanvas(width, height);
-  const ctx = canvas.getContext("2d", { willReadFrequently: true })!;
-  ctx.drawImage(bmp, 0, 0);
-  bmp.close();
-  const img = ctx.getImageData(0, 0, width, height);
-  return { width, height, data: img.data };
 }

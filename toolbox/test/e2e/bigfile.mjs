@@ -93,7 +93,9 @@ async function launch() {
     return true;
   });
   const scratch = await app.evaluate(({ app }) => ({ temp: app.getPath("temp"), pid: process.pid }));
-  const scratchDir = path.join(scratch.temp, `toolbox-scratch-${scratch.pid}`);
+  const prefix = `toolbox-scratch-${scratch.pid}`;
+  const found = readdirSync(scratch.temp).find((d) => d === prefix || d.startsWith(`${prefix}-`));
+  const scratchDir = path.join(scratch.temp, found ?? prefix);
   const menu = (c) => app.evaluate(({ BrowserWindow }, c) => BrowserWindow.getAllWindows()[0].webContents.send("menu", c), c);
   let n = 0;
   const open = async (g) => {

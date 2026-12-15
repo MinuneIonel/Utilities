@@ -68,7 +68,7 @@ async function runCase(c) {
   mkdirSync(out, { recursive: true });
   const file = path.join(out, "graph.toolbox");
   writeFileSync(file, JSON.stringify(graph(c.chain, out)));
-  const app = await _electron.launch({ executablePath: require("electron"), args: [appDir, ...(process.platform === "linux" ? ["--no-sandbox"] : [])] });
+  const app = await _electron.launch({ executablePath: require("electron"), args: [appDir, `--user-data-dir=${path.join(tmp, "profile")}`, ...(process.platform === "linux" ? ["--no-sandbox"] : [])] });
   const errors = [];
   try {
     const win = await app.firstWindow();

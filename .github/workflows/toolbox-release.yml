@@ -11,7 +11,7 @@ on:
   push:
     tags: ["toolbox-v*"]
   pull_request:
-    paths: ["toolbox/**", "dither/**", "ascii/**", "diacritics/**", "audio/**", "media/**", "pdf/**", "package-lock.json", ".github/workflows/toolbox-release.yml"]
+    paths: ["toolbox/**", "dither/**", "ascii/**", "diacritics/**", "audio/**", "media/**", "pdf/**", "package.json", "package-lock.json", ".github/workflows/toolbox-release.yml"]
   workflow_dispatch:
     inputs:
       release:
@@ -35,6 +35,9 @@ jobs:
           node-version: 22
           cache: npm
       - run: npm ci
+      - run: npm run typecheck
+      - run: npm run build
+      - run: npm test
       - run: sudo apt-get update && sudo apt-get install -y xvfb
       - run: xvfb-run -a npm run check:all --workspace toolbox
 
@@ -74,7 +77,32 @@ jobs:
           VERSION: ${{ inputs.release || github.ref_name }}
         run: npm pkg set version="${VERSION#toolbox-v}" --workspace toolbox
       - run: npm test --workspace toolbox
-      - run: npm run ${{ matrix.script }} --workspace toolbox
+      - name: Build installer
+        shell: bash
+        env:
+          MAC_CSC_LINK: ${{ secrets.CSC_LINK }}
+          MAC_CSC_KEY_PASSWORD: ${{ secrets.CSC_KEY_PASSWORD }}
+          WIN_CSC_LINK: ${{ secrets.WIN_CSC_LINK }}
+          WIN_CSC_KEY_PASSWORD: ${{ secrets.WIN_CSC_KEY_PASSWORD }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          if [[ "${{ runner.os }}" == "macOS" && -n "$MAC_CSC_LINK" ]]; then
+            export CSC_LINK="$MAC_CSC_LINK" CSC_KEY_PASSWORD="$MAC_CSC_KEY_PASSWORD"
+            npm run ${{ matrix.script }} --workspace toolbox -- -c.mac.hardenedRuntime=true -c.mac.identity=null
+          elif [[ "${{ runner.os }}" == "Windows" && -n "$WIN_CSC_LINK" ]]; then
+            export CSC_LINK="$WIN_CSC_LINK" CSC_KEY_PASSWORD="$WIN_CSC_KEY_PASSWORD"
+            npm run ${{ matrix.script }} --workspace toolbox
+          else
+            npm run ${{ matrix.script }} --workspace toolbox
+          fi
+      - name: Report artifact sizes
+        shell: bash
+        run: |
+          echo "### Toolbox artifact sizes (${{ matrix.os }})" >> "$GITHUB_STEP_SUMMARY"
+          ls -lh ${{ matrix.files }} | awk '{print "- `" $9 "`: **" $5 "**"}' >> "$GITHUB_STEP_SUMMARY"
+          ls -lh ${{ matrix.files }}
       - uses: actions/upload-artifact@v4
         with:
           name: toolbox-${{ matrix.os }}

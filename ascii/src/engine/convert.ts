@@ -1,5 +1,5 @@
-import { BRAILLE_BITS } from "./charsets";
-import type { Dither, Settings } from "./settings";
+import { BRAILLE_BITS } from "./charsets.ts";
+import type { Dither, Settings } from "./settings.ts";
 
 export interface Grid {
   cols: number;
@@ -24,10 +24,13 @@ export function convert(rgba: Uint8ClampedArray, cols: number, rows: number, s: 
   const h = rows * sy;
   const v = tone(rgba, w * h, s);
   if (flip) for (let i = 0; i < v.length; i++) v[i] = 1 - v[i];
+  // Transparent pixels always stay blank ("no ink"), regardless of invert or light-theme flip.
+  for (let i = 0; i < v.length; i++) if (rgba[i * 4 + 3] < 128) v[i] = 0;
 
   const codes = new Uint16Array(cols * rows);
   if (s.mode === "braille") {
     const dots = quantize(v, w, h, 2, s.dither);
+    for (let i = 0; i < dots.length; i++) if (rgba[i * 4 + 3] < 128) dots[i] = 0;
     for (let r = 0; r < rows; r++) {
       for (let c = 0; c < cols; c++) {
         let bits = 0;
@@ -41,6 +44,7 @@ export function convert(rgba: Uint8ClampedArray, cols: number, rows: number, s: 
     // Code 0 is the lightest character, usually a space.
     if (!(s.edges > 0 && s.edgesOnly)) codes.set(quantize(v, w, h, levels, s.dither));
     if (s.edges > 0) drawEdges(v, w, h, codes, levels, s.edges);
+    for (let i = 0; i < codes.length; i++) if (rgba[i * 4 + 3] < 128) codes[i] = 0;
   }
   return { cols, rows, codes, colors: cellColors(rgba, cols, rows, sx, sy, s.saturation) };
 }
@@ -52,11 +56,12 @@ function tone(rgba: Uint8ClampedArray, n: number, s: Settings): Float32Array {
   let hi = 0;
   for (let i = 0; i < n; i++) {
     const a = rgba[i * 4 + 3] / 255;
-    // Transparent pixels count as black, which is "no ink" before any flip.
-    const y = ((0.2126 * rgba[i * 4] + 0.7152 * rgba[i * 4 + 1] + 0.0722 * rgba[i * 4 + 2]) / 255) * a;
-    v[i] = y;
-    if (y < lo) lo = y;
-    if (y > hi) hi = y;
+    const y = (0.2126 * rgba[i * 4] + 0.7152 * rgba[i * 4 + 1] + 0.0722 * rgba[i * 4 + 2]) / 255;
+    v[i] = y * a;
+    if (rgba[i * 4 + 3] >= 128) {
+      if (v[i] < lo) lo = v[i];
+      if (v[i] > hi) hi = v[i];
+    }
   }
   const span = s.normalize && hi - lo > 0.02 ? hi - lo : 1;
   const base = s.normalize && hi - lo > 0.02 ? lo : 0;
@@ -130,16 +135,26 @@ function cellColors(rgba: Uint8ClampedArray, cols: number, rows: number, sx: num
   const n = sx * sy;
   for (let r = 0; r < rows; r++) {
     for (let c = 0; c < cols; c++) {
-      let R = 0, G = 0, B = 0;
+      let R = 0, G = 0, B = 0, sumA = 0;
+      let pR = 0, pG = 0, pB = 0;
       for (let dy = 0; dy < sy; dy++) {
         for (let dx = 0; dx < sx; dx++) {
           const i = ((r * sy + dy) * w + c * sx + dx) * 4;
-          R += rgba[i];
-          G += rgba[i + 1];
-          B += rgba[i + 2];
+          const a = rgba[i + 3];
+          R += rgba[i] * a;
+          G += rgba[i + 1] * a;
+          B += rgba[i + 2] * a;
+          sumA += a;
+          pR += rgba[i];
+          pG += rgba[i + 1];
+          pB += rgba[i + 2];
         }
       }
-      R /= n; G /= n; B /= n;
+      if (sumA > 0) {
+        R /= sumA; G /= sumA; B /= sumA;
+      } else {
+        R = pR / n; G = pG / n; B = pB / n;
+      }
       if (saturation !== 1) {
         const y = 0.2126 * R + 0.7152 * G + 0.0722 * B;
         R = y + (R - y) * saturation;

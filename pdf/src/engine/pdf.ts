@@ -279,7 +279,20 @@ async function refreshAppearances(
   values: Record<string, FieldValue> | undefined,
   fontBytes: Bytes | undefined,
 ) {
-  const needsUnicode = Object.values(values ?? {}).some((v) => typeof v === "string" && !isLatin1(v));
+  const texts: string[] = [];
+  for (const v of Object.values(values ?? {})) {
+    if (typeof v === "string") texts.push(v);
+    else if (Array.isArray(v)) for (const s of v) if (typeof s === "string") texts.push(s);
+  }
+  for (const f of doc.getForm().getFields()) {
+    if (f instanceof PDFTextField) {
+      const t = f.getText();
+      if (t) texts.push(t);
+    } else if (f instanceof PDFDropdown || f instanceof PDFOptionList) {
+      texts.push(...f.getSelected());
+    }
+  }
+  const needsUnicode = texts.some((v) => !isLatin1(normalizeText(v)));
   if (!needsUnicode) {
     doc.getForm().updateFieldAppearances();
     return;
@@ -304,7 +317,8 @@ function embedImage(doc: PDFDocument, src: Pick<ImageSource, "bytes" | "mime">) 
 
 // ---------------------------------------------------------------- drawing
 
-const isLatin1 = (s: string) => /^[\x00-\xff]*$/.test(s);
+const normalizeText = (s: string) => s.replace(/\r\n?/g, "\n").replace(/\t/g, "    ");
+const isLatin1 = (s: string) => /^[\n\x20-\x7e\xa0-\xff]*$/.test(s);
 
 /** Helvetica when it can encode the text, the supplied Unicode font otherwise. */
 class FontBox {
@@ -383,10 +397,11 @@ async function drawOverlay(
   const f = frameOf(page);
   const vis = visualSize(f);
   if (o.type === "text") {
-    const font = await fonts.for(o.text);
+    const text = normalizeText(o.text);
+    const font = await fonts.for(text);
     const ascent = font.heightAtSize(o.size, { descender: false });
     const lineHeight = o.size * 1.2;
-    o.text.split("\n").forEach((line, i) => {
+    text.split("\n").forEach((line, i) => {
       if (!line) return;
       const v = o.y + (ascent + i * lineHeight) / vis.height;
       drawLine(page, line, font, o.x, v, { size: o.size, color: o.color, opacity: o.opacity });
@@ -432,8 +447,9 @@ async function drawOverlay(
 }
 
 async function drawWatermark(page: PDFPage, w: Watermark, fonts: FontBox) {
-  const font = await fonts.for(w.text);
-  drawLine(page, w.text, font, 0.5, 0.5, {
+  const text = normalizeText(w.text).replace(/\n+/g, " ");
+  const font = await fonts.for(text);
+  drawLine(page, text, font, 0.5, 0.5, {
     size: w.size,
     color: w.color,
     opacity: w.opacity,
@@ -444,9 +460,11 @@ async function drawWatermark(page: PDFPage, w: Watermark, fonts: FontBox) {
 }
 
 async function drawPageNumber(page: PDFPage, n: PageNumbers, index: number, count: number, fonts: FontBox) {
-  const text = n.format
-    .replaceAll("{n}", String(n.start + index))
-    .replaceAll("{total}", String(n.start + count - 1));
+  const text = normalizeText(
+    n.format
+      .replaceAll("{n}", String(n.start + index))
+      .replaceAll("{total}", String(n.start + count - 1)),
+  ).replace(/\n+/g, " ");
   const font = await fonts.for(text);
   const vis = visualSize(frameOf(page));
   const margin = 28; // points
@@ -510,6 +528,11 @@ export async function protect(bytes: Bytes, p: Protection): Promise<Bytes> {
  */
 export async function compact(bytes: Bytes): Promise<Bytes> {
   const doc = await openPdf(bytes);
+  // Copying pages into a new document drops /AcroForm, so rewrite in place when interactive fields exist.
+  if (doc.getForm().getFields().length > 0) {
+    const out = await doc.save({ useObjectStreams: true });
+    return out.length < bytes.length ? out : bytes;
+  }
   const fresh = await PDFDocument.create();
   const pages = await fresh.copyPages(doc, doc.getPageIndices());
   pages.forEach((p) => fresh.addPage(p));

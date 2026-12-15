@@ -45,8 +45,14 @@ async function download(file, report) {
   if (sum !== spec.sha256) throw new Error("The downloaded model didn't match its checksum, so Toolbox didn't keep it. Try again.");
   const to = home(file);
   await mkdir(path.dirname(to), { recursive: true });
-  await writeFile(to + ".part", bytes);
-  await rename(to + ".part", to);
+  const part = `${to}.${process.pid}.part`;
+  try {
+    await writeFile(part, bytes);
+    await rename(part, to);
+  } catch (e) {
+    await rm(part, { force: true }).catch(() => undefined);
+    throw e;
+  }
   return bytes;
 }
 

@@ -31,6 +31,7 @@ export interface OutputEntry {
   name: string;
   bytes: number;
   savedTo: string;
+  mime?: string;
 }
 
 export interface View {

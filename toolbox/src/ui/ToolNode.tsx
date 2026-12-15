@@ -4,7 +4,7 @@ import { INPUT_ACCEPT, MULTI_INPUTS, REGISTRY } from "../nodes";
 import { PlayIcon } from "./Player";
 import { ActionsContext, PlayingContext, PreviewContext, RuntimeContext, ShapesContext, type NodeRuntime, type ToolFlowNode } from "./context";
 
-export function Bitmap({ bitmap, className }: { bitmap?: ImageBitmap; className?: string }) {
+export function Bitmap({ bitmap, className, hidden }: { bitmap?: ImageBitmap; className?: string; hidden?: boolean }) {
   const ref = useRef<HTMLCanvasElement>(null);
   useEffect(() => {
     const c = ref.current;
@@ -24,7 +24,7 @@ export function Bitmap({ bitmap, className }: { bitmap?: ImageBitmap; className?
     for (let y = 0; y * sq < c.height; y++) for (let x = y % 2; x * sq < c.width; x += 2) g.fillRect(x * sq, y * sq, sq, sq);
     g.drawImage(bitmap, 0, 0);
   }, [bitmap]);
-  return <canvas ref={ref} className={className} hidden={!bitmap} />;
+  return <canvas ref={ref} className={className} hidden={hidden || !bitmap} />;
 }
 
 const kb = (n: number) => (n < 1024 * 1024 ? `${Math.max(1, Math.round(n / 1024))} KB` : `${(n / 1048576).toFixed(1)} MB`);

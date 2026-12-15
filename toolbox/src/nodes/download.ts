@@ -8,6 +8,26 @@ import { bytesOfDisk, diskMedia } from "./source";
 import { soundOf, videoCodec } from "./video";
 import { explainYtdlp, isBotCheck, pauseBefore, SIGN_IN_BROWSERS, signInArgs } from "./ytdlp-help";
 
+/** Rejects loopback, private, link-local and metadata addresses to avoid SSRF from untrusted graphs. */
+function isPublicHttpUrl(raw: string): boolean {
+  let u: URL;
+  try {
+    u = new URL(raw);
+  } catch {
+    return false;
+  }
+  if (u.protocol !== "http:" && u.protocol !== "https:") return false;
+  const host = u.hostname.replace(/^\[|\]$/g, "").toLowerCase();
+  if (!host || host === "localhost" || host.endsWith(".localhost") || host === "metadata.google.internal" || host === "metadata") return false;
+  const ipv4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(host);
+  if (ipv4) {
+    const [a, b] = ipv4.slice(1).map(Number);
+    if (a === 0 || a === 10 || a === 127 || (a === 169 && b === 254) || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168) || (a === 100 && b >= 64 && b <= 127)) return false;
+  }
+  if (host.includes(":") && (host === "::" || host === "::1" || host.startsWith("fc") || host.startsWith("fd") || /^fe[89ab]/i.test(host) || host.startsWith("::ffff:"))) return false;
+  return true;
+}
+
 const MIME: Record<string, string> = {
   mp4: "video/mp4",
   webm: "video/webm",
@@ -34,7 +54,8 @@ const playlists = new DownloadJobs<Playlist>();
 /** The playlists read so far, by link, so pruning knows which video each playlist node shows. */
 const knownPlaylists = new Map<string, Playlist>();
 
-const keyOf = (url: string, quality: string) => `${quality} ${url}`;
+const keyOf = (url: string, quality: string, signIn: unknown = "") => `${quality}|${String(signIn ?? "")}|${url}`;
+const playlistKeyOf = (url: string, signIn: unknown = "") => `${String(signIn ?? "")}|${url}`;
 
 /** A failed yt-dlp run as an error: in plain words when the person can fix it (sign in, a permission). */
 function ytdlpFailure(log: string, signIn: unknown): Error {
@@ -69,13 +90,15 @@ function chosen(list: Playlist, p: Params): { picked: PlaylistEntry[]; shown: nu
 function wantedKeys(n: GraphNode): string[] {
   const url = String(n.params.url ?? "").trim();
   const quality = String(n.params.quality || "1080");
-  if (!wantsPlaylist(n.params)) return [keyOf(url, quality)];
-  const keys = [url];
-  const list = knownPlaylists.get(url);
+  const signIn = n.params.signIn;
+  if (!wantsPlaylist(n.params)) return [keyOf(url, quality, signIn)];
+  const pk = playlistKeyOf(url, signIn);
+  const keys = [pk];
+  const list = knownPlaylists.get(pk);
   if (list) {
     try {
       const { picked, shown } = chosen(list, n.params);
-      keys.push(keyOf(picked[shown].url, quality));
+      keys.push(keyOf(picked[shown].url, quality, signIn));
     } catch {
       // "Which videos" picks nothing: no video is wanted.
     }
@@ -104,7 +127,8 @@ export function pruneDownloads(graph: Graph) {
  * The list goes to a file rather than the log, which only keeps its last few thousand characters.
  */
 function listOnce(url: string, signIn: unknown, ctx: RunContext): Promise<Playlist> {
-  return playlists.get(url, ctx.mode, ctx.signal, async (signal) => {
+  const pk = playlistKeyOf(url, signIn);
+  return playlists.get(pk, ctx.mode, ctx.signal, async (signal) => {
     const tools = nativeTools();
     if (!tools?.ytdlp) throw new Error("Downloading needs the desktop app");
     ctx.progress?.(0, "Reading the playlist");
@@ -121,7 +145,7 @@ function listOnce(url: string, signIn: unknown, ctx: RunContext): Promise<Playli
       if (r.code !== 0) throw ytdlpFailure(r.log, signIn);
       throw new Error(list.unavailable ? "None of the playlist's videos can be watched (private or deleted)" : "The playlist is empty");
     }
-    knownPlaylists.set(url, list);
+    knownPlaylists.set(pk, list);
     return list;
   });
 }
@@ -131,7 +155,7 @@ function listOnce(url: string, signIn: unknown, ctx: RunContext): Promise<Playli
  * of the session: the video is read from there a range at a time, and Save copies it from there.
  */
 function fetchOnce(url: string, quality: string, signIn: unknown, ctx: RunContext, label = "Downloading", extra: string[] = []): Promise<DiskMedia> {
-  return downloads.get(keyOf(url, quality), ctx.mode, ctx.signal, async (signal) => {
+  return downloads.get(keyOf(url, quality, signIn), ctx.mode, ctx.signal, async (signal) => {
     const tools = nativeTools();
     if (!tools?.ytdlp) throw new Error("Downloading needs the desktop app");
     const r = await tools.run(
@@ -213,7 +237,7 @@ async function runPlaylist(url: string, quality: string, params: Params, ctx: Ru
     const e = picked[i];
     const step = (f: number, label?: string) => ctx.progress?.((i + Math.min(1, Math.max(0, f))) / picked.length, `Video ${i + 1} of ${picked.length}: ${(label ?? "downloading").toLowerCase()}`);
     // Videos already downloaded this session come back at once; only real downloads are spaced out.
-    if (i > 0 && !downloads.has(keyOf(e.url, quality))) {
+    if (i > 0 && !downloads.has(keyOf(e.url, quality, signIn))) {
       step(0, "Waiting a moment");
       await pause(pauseBefore(i), ctx.signal);
       if (ctx.signal?.aborted) throw new Error("Cancelled");
@@ -292,7 +316,7 @@ export const download: NodeDef = {
   // The playlist's videos that "Which videos" keeps, by title, for Show video.
   facts(p) {
     if (!wantsPlaylist(p)) return undefined;
-    const list = knownPlaylists.get(String(p.url ?? "").trim());
+    const list = knownPlaylists.get(playlistKeyOf(String(p.url ?? "").trim(), p.signIn));
     if (!list) return undefined;
     try {
       return { items: pickEntries(list.entries, String(p.which ?? "")).map((e) => `${e.index}. ${e.title || e.id}`) };
@@ -313,6 +337,7 @@ export const download: NodeDef = {
     const url = String(params.url ?? "").trim();
     if (!url) throw new Error("Paste a link in the inspector");
     if (!/^https?:\/\//i.test(url)) throw new Error("Links start with http:// or https://");
+    if (!isPublicHttpUrl(url)) throw new Error("Toolbox only downloads from public internet addresses");
     const quality = String(params.quality || "1080");
     if (wantsPlaylist(params)) return runPlaylist(url, quality, params, ctx);
     const file = await fetchOnce(url, quality, params.signIn, ctx);

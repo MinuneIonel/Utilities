@@ -184,8 +184,10 @@ export function planGeometry(srcW: number, srcH: number, t: Transform, even = fa
 
   const round = (v: number) => (even ? Math.max(2, Math.round(v / 2) * 2) : Math.max(1, Math.round(v)));
   if (even) {
-    // Keep the crop itself even too, so encoders and scalers agree.
-    crop = { ...crop, width: Math.max(2, crop.width - (crop.width % 2)), height: Math.max(2, crop.height - (crop.height % 2)) };
+    // Keep the crop itself even too, so encoders and scalers agree, without exceeding source bounds.
+    const cw = Math.min(srcW, Math.max(2, crop.width - (crop.width % 2)));
+    const ch = Math.min(srcH, Math.max(2, crop.height - (crop.height % 2)));
+    crop = { x: Math.min(crop.x, Math.max(0, srcW - cw)), y: Math.min(crop.y, Math.max(0, srcH - ch)), width: cw, height: ch };
   }
   return { crop, rotate: t.rotate, flipH: t.flipH, flipV: t.flipV, width: round(w), height: round(h) };
 }
@@ -223,7 +225,8 @@ export function kindOf(file: { type: string; name: string }): Kind | null {
   const ext = file.name.split(".").pop()?.toLowerCase() ?? "";
   // Animated GIFs are treated as video so they can become MP4/WebM, and back.
   if (t === "image/gif" || ext === "gif") return "video";
-  if (t.startsWith("image/") || ["jpg", "jpeg", "png", "webp", "avif", "bmp", "heic", "heif", "tif", "tiff", "ico", "svg"].includes(ext)) return "image";
+  if (t === "image/svg+xml" || ext === "svg") return null;
+  if (t.startsWith("image/") || ["jpg", "jpeg", "png", "webp", "avif", "bmp", "heic", "heif", "tif", "tiff", "ico"].includes(ext)) return "image";
   if (t.startsWith("video/") || ["mp4", "m4v", "mov", "webm", "mkv", "avi", "wmv", "flv", "mpg", "mpeg", "ts", "mts", "m2ts", "3gp", "ogv"].includes(ext)) return "video";
   return null;
 }

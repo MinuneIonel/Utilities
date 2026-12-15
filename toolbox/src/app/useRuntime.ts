@@ -19,7 +19,7 @@ const closeAll = (m: RuntimeMap | undefined) => {
   for (const r of Object.values(m ?? {})) r?.bitmap?.close();
 };
 
-export function useRuntime(nodes: ToolFlowNode[], edges: Edge[], flash: Flash, scope: string, openIds: string[]) {
+export function useRuntime(nodes: ToolFlowNode[], edges: Edge[], flash: Flash, scope: string, openIds: string[], active = true) {
   const [all, setAll] = useState<Record<string, RuntimeMap>>({});
   const runtime = all[scope] ?? NONE;
   const scopeRef = useRef(scope);
@@ -135,7 +135,7 @@ export function useRuntime(nodes: ToolFlowNode[], edges: Edge[], flash: Flash, s
         return { id: n.id, width: w || 1280, height: h || 720, mirror: n.params.mirror !== false, sound: n.params.sound !== false };
       }),
   );
-  useEffect(() => webcams.sync(JSON.parse(camKey)), [camKey, webcams]);
+  useEffect(() => webcams.sync(active ? JSON.parse(camKey) : []), [active, camKey, webcams]);
   useEffect(() => () => webcams.closeAll(), [webcams]);
 
   // Moving to another tab previews its graph; unchanged results come from the worker's cache.

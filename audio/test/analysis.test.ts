@@ -2,12 +2,21 @@
 // against native ffmpeg's EBU R128 meter.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { AudioAnalyzer, analyzeAudio, camelot, describe, formatReport, readWav } from "../src/engine/index.ts";
 import { song, wav } from "./synth.ts";
+
+const ffmpegBin: string = (() => {
+  try {
+    const p = createRequire(import.meta.url)("ffmpeg-static");
+    if (typeof p === "string") return p;
+  } catch {}
+  return "ffmpeg";
+})();
 
 const dir = mkdtempSync(join(tmpdir(), "analysis-test-"));
 process.on("exit", () => rmSync(dir, { recursive: true, force: true }));
@@ -53,7 +62,10 @@ test("loudness matches ffmpeg's ebur128", () => {
   writeFileSync(path, wav(planes, rate));
   const { planes: q } = readWav(new Uint8Array(readFileSync(path)));
   const a = analyzeAudio(q, rate);
-  const log = execFileSync("sh", ["-c", `ffmpeg -hide_banner -nostats -i "${path}" -af ebur128=peak=true+sample -f null - 2>&1 | tail -14`]).toString();
+  const r = spawnSync(ffmpegBin, ["-hide_banner", "-nostats", "-i", path, "-af", "ebur128=peak=true+sample", "-f", "null", "-"], { encoding: "utf8" });
+  const raw = r.stderr ?? "";
+  const idx = raw.lastIndexOf("Summary:");
+  const log = idx >= 0 ? raw.slice(idx) : raw;
   const grab = (re: RegExp) => Number(re.exec(log)?.[1]);
   assert.ok(Math.abs(a.loudness.integrated - grab(/I:\s+(-?[\d.]+) LUFS/)) < 0.1, `integrated ${a.loudness.integrated}`);
   assert.ok(Math.abs(a.loudness.range - grab(/LRA:\s+(-?[\d.]+) LU/)) < 0.3, `range ${a.loudness.range}`);
@@ -64,7 +76,7 @@ test("loudness matches ffmpeg's ebur128", () => {
 test("reads 24-bit and float WAVs from ffmpeg", () => {
   for (const codec of ["pcm_s24le", "pcm_f32le", "pcm_s16le"]) {
     const path = join(dir, `${codec}.wav`);
-    execFileSync("ffmpeg", ["-loglevel", "error", "-y", "-f", "lavfi", "-i", "sine=frequency=1000:duration=1:sample_rate=32000", "-ac", "2", "-c:a", codec, path]);
+    execFileSync(ffmpegBin, ["-loglevel", "error", "-y", "-f", "lavfi", "-i", "sine=frequency=1000:duration=1:sample_rate=32000", "-ac", "2", "-c:a", codec, path]);
     const { sampleRate, planes } = readWav(new Uint8Array(readFileSync(path)));
     assert.equal(sampleRate, 32000);
     assert.equal(planes.length, 2);
@@ -80,8 +92,20 @@ test("silence and a bare tone have no key or beat to report", () => {
   assert.equal(silent.key, undefined);
   assert.equal(silent.tempo, undefined);
   assert.equal(silent.loudness.integrated, -Infinity);
+  assert.equal(silent.loudness.samplePeak, -Infinity);
+  assert.equal(silent.loudness.truePeak, -Infinity);
   assert.equal(silent.energy, 1);
   assert.match(formatReport(silent), /no clear key/);
+});
+
+test("readWav rejects truncated fmt chunks and unsupported formats before allocating", () => {
+  // RIFF....WAVEfmt <size=4>....
+  const trunc = new Uint8Array(24);
+  trunc.set(Buffer.from("RIFF"), 0);
+  trunc.set(Buffer.from("WAVE"), 8);
+  trunc.set(Buffer.from("fmt "), 12);
+  new DataView(trunc.buffer).setUint32(16, 4, true);
+  assert.throws(() => readWav(trunc), /truncated/);
 });
 
 test("Camelot numbers", () => {

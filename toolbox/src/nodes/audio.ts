@@ -2,7 +2,7 @@
 // waveform drawn on audio node cards. The work happens in audio-codec.ts, loaded
 // on first use.
 import { FORMAT_LIST, FORMATS, isAudioFormat } from "../../../audio/src/engine";
-import type { AudioValue, Converter, FileValue, NodeDef, NodeFacts } from "../runtime/types";
+import type { AudioValue, Converter, EachValue, FileValue, NodeDef, NodeFacts } from "../runtime/types";
 import { fromBytes } from "./bytes";
 
 /** ffmpeg.wasm, Mediabunny and Audio Lab's job builder, loaded on first use. */
@@ -24,6 +24,44 @@ export const audioInput: NodeDef = {
     const bytes = new Uint8Array(await blob.arrayBuffer());
     const audio: AudioValue = { kind: "audio", name: String(params.name || "audio"), mime: blob.type, bytes, duration: await (await audioCodec()).duration(bytes) };
     return { audio };
+  },
+};
+
+export const audiosInput: NodeDef = {
+  type: "input.audios",
+  title: "Several sounds",
+  category: "input",
+  description: "Several sound files at once, for batch work. On Render everything after it runs once per file.",
+  inputs: [],
+  outputs: [{ key: "audio", label: "Audio", type: "audio" }],
+  params: [{ key: "at", label: "Preview sound", kind: "number", min: 1, max: 500, step: 1, pick: true }],
+  defaults: () => ({ assetIds: [], names: [], at: 1 }),
+  facts: (p) => (Array.isArray(p.names) && p.names.length ? { items: p.names.map((n, i) => String(n || `sound-${i + 1}`)) } : undefined),
+  kind: "frame",
+  each: () => true,
+  cacheKey: (_p, ctx) => ctx.mode,
+  previewParams: ["at"],
+  async run(_inputs, params, ctx) {
+    const ids = Array.isArray(params.assetIds) ? params.assetIds.map(String) : [];
+    const names = Array.isArray(params.names) ? params.names.map(String) : [];
+    const found = ids.map((id, i) => ({ id, blob: ctx.assets.get(id), name: names[i] || `sound-${i + 1}` })).filter((x): x is { id: string; blob: Blob; name: string } => !!x.blob);
+    if (!found.length) throw new Error("Choose or drop audio files");
+    const about = `${found.length} sound${found.length === 1 ? "" : "s"}`;
+    const loadOne = async (f: { blob: Blob; name: string }): Promise<AudioValue> => {
+      const bytes = new Uint8Array(await f.blob.arrayBuffer());
+      return { kind: "audio", name: f.name, mime: f.blob.type, bytes, duration: await (await audioCodec()).duration(bytes) };
+    };
+    if (ctx.mode === "preview") {
+      const i = Math.min(found.length, Math.max(1, Math.floor(Number(params.at) || 1))) - 1;
+      return { audio: { ...(await loadOne(found[i])), about } };
+    }
+    const each: EachValue = {
+      kind: "each",
+      of: "audio",
+      about,
+      items: found.map((f) => ({ id: f.id, name: f.name, load: () => loadOne(f) })),
+    };
+    return { audio: each };
   },
 };
 

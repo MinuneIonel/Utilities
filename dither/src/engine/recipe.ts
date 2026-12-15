@@ -1,4 +1,4 @@
-import { defaultParams, stepDef, type ParamValue, type StepContext } from "./steps";
+import { defaultParams, stepDef, type ParamValue, type StepContext } from "./steps.ts";
 
 export interface Step {
   id: string;
@@ -63,26 +63,53 @@ export function render(src: Uint8ClampedArray, w: number, h: number, recipe: Rec
  * renderer hands over here when it reaches a step it can't run), then packs
  * the result with the source's alpha.
  */
-export function renderFrom(rgb: Float32Array, src: Uint8ClampedArray, w: number, h: number, steps: Step[], frame = 0): RenderResult {
+export function renderFrom(rgb: Float32Array, src: Uint8ClampedArray, w: number, h: number, steps: Step[], frame = 0, hadDither = false): RenderResult {
   const t0 = now();
   const n = w * h;
   const ctx: StepContext = { w, h, frame, source: src };
+  let dithered = hadDither;
   for (const step of steps) {
     if (!step.enabled) continue;
     const def = stepDef(step.type);
     if (!def) continue;
     def.run(rgb, ctx, { ...defaultParams(step.type), ...step.params });
+    if (step.type === "dither") dithered = true;
     // A later non-dither step changes the colors, so indices no longer describe the image.
-    if (step.type !== "dither") ctx.indices = undefined;
+    else ctx.indices = undefined;
   }
   const rgba = new Uint8ClampedArray(n * 4);
   for (let i = 0; i < n; i++) {
     rgba[i * 4] = rgb[i * 3];
     rgba[i * 4 + 1] = rgb[i * 3 + 1];
     rgba[i * 4 + 2] = rgb[i * 3 + 2];
-    rgba[i * 4 + 3] = src[i * 4 + 3] >= 128 ? 255 : 0;
+    rgba[i * 4 + 3] = dithered ? (src[i * 4 + 3] >= 128 ? 255 : 0) : src[i * 4 + 3];
   }
   return { rgba, indices: ctx.indices, palette: ctx.indices ? ctx.palette : undefined, ms: now() - t0 };
+}
+
+const HEX_COLOR = /^#[0-9a-f]{6}$/i;
+
+function sanitizeStepParams(type: string, raw: unknown): Record<string, ParamValue> {
+  const def = stepDef(type);
+  const src = raw && typeof raw === "object" && !Array.isArray(raw) ? (raw as Record<string, unknown>) : {};
+  const out: Record<string, ParamValue> = {};
+  for (const p of def?.params ?? []) {
+    const v = src[p.key];
+    if (p.kind === "range") {
+      const n = Number(v);
+      out[p.key] = v !== undefined && Number.isFinite(n) ? Math.max(p.min, Math.min(p.max, n)) : p.default;
+    } else if (p.kind === "toggle") {
+      out[p.key] = typeof v === "boolean" ? v : p.default;
+    } else if (p.kind === "select") {
+      out[p.key] = typeof v === "string" && p.options.some((o) => o.value === v) ? v : p.default;
+    } else if (p.kind === "colors") {
+      const list = Array.isArray(v)
+        ? v.filter((c): c is string => typeof c === "string" && HEX_COLOR.test(c.trim())).map((c) => c.trim().toLowerCase()).slice(0, 256)
+        : [];
+      out[p.key] = list.length >= 2 ? list : [...p.default];
+    }
+  }
+  return out;
 }
 
 /** Validates and normalises an imported recipe, dropping unknown steps. */
@@ -91,11 +118,11 @@ export function parseRecipe(json: unknown): Recipe {
   if (!r || typeof r !== "object" || !Array.isArray(r.steps)) throw new Error("Not a dither recipe");
   return {
     version: 1,
-    name: typeof r.name === "string" ? r.name : "Imported",
+    name: typeof r.name === "string" ? r.name.slice(0, 120) : "Imported",
     pixelSize: Math.max(1, Math.min(32, Number(r.pixelSize) || 1)),
     steps: r.steps
       .filter((s) => s && typeof s.type === "string" && stepDef(s.type))
-      .map((s) => ({ ...newStep(s.type, s.params), enabled: s.enabled !== false })),
+      .map((s) => ({ ...newStep(s.type, sanitizeStepParams(s.type, s.params)), enabled: s.enabled !== false })),
   };
 }
 

@@ -43,6 +43,8 @@ export const fileInput: NodeDef = {
     const blob = ctx.assets.get(String(params.assetId));
     if (!blob) throw new Error("Drop an image here");
     const image = await decodeImage(await readable(blob), ctx.mode === "preview" ? PREVIEW_MAX : Infinity);
+    image.origin = blob;
+    if (params.name) image.name = String(params.name);
     return { image };
   },
 };

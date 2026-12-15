@@ -135,16 +135,26 @@ function removeFile(id: string) {
 function pickImage(): Promise<number | null> {
   return new Promise((resolve) => {
     imageInput.value = "";
+    let settled = false;
+    const done = (idx: number | null) => {
+      if (settled) return;
+      settled = true;
+      imageInput.onchange = null;
+      imageInput.removeEventListener("cancel", onCancel);
+      resolve(idx);
+    };
+    const onCancel = () => done(null);
+    imageInput.addEventListener("cancel", onCancel, { once: true });
     imageInput.onchange = async () => {
       const file = imageInput.files?.[0];
-      if (!file) return resolve(null);
+      if (!file) return done(null);
       try {
         const image = await normaliseImage(file, new Uint8Array(await file.arrayBuffer()));
         state.images.push(image);
-        resolve(state.images.length - 1);
+        done(state.images.length - 1);
       } catch (err) {
         toast(message(err));
-        resolve(null);
+        done(null);
       }
     };
     imageInput.click();

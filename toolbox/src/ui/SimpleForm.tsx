@@ -3,17 +3,30 @@
 import { useMemo, useRef, useState } from "react";
 import { builtInRecipes } from "../../../dither/src/recipes";
 import type { useSimple } from "../app/useSimple";
+import type { CropPercent } from "../crop-math";
 import { REGISTRY } from "../nodes";
-import { bridge } from "../platform";
+import { bridge, copyKindForName, copyOutputItem, copyPlainText, isDesktop } from "../platform";
 import type { ParamDef } from "../runtime/types";
-import { formProblems, LOOK_PARAMS } from "../simple-form";
+import { availableInputModes, formProblems, LOOK_PARAMS } from "../simple-form";
+import { CompareSlider } from "./CompareSlider";
+import { CropOverlay } from "./CropOverlay";
 import { Field } from "./Inspector";
+import { PdfMergePicker, PdfPagesPicker } from "./PdfPagesPicker";
 import { TopicIcon } from "./SimpleHome";
+import { Timeline } from "./Timeline";
 import { Bitmap } from "./ToolNode";
 
 type Simple = ReturnType<typeof useSimple>;
 
 const kb = (n: number) => (n < 1024 * 1024 ? `${Math.max(1, Math.round(n / 1024))} KB` : `${(n / 1048576).toFixed(1)} MB`);
+
+/** Formats a before → after size delta (e.g. "4.2 MB → 310 KB (−93%)"). */
+function sizeDelta(before: number, after: number): { label: string; saved: boolean } | null {
+  if (!(before > 0) || !(after > 0)) return null;
+  const pct = Math.round(((after - before) / before) * 100);
+  const sign = pct > 0 ? "+" : pct < 0 ? "−" : "";
+  return { label: `${kb(before)} → ${kb(after)} (${sign}${Math.abs(pct)}%)`, saved: pct < 0 };
+}
 
 /** Dither's effect stack as a pick of its ready-made looks. */
 function LookField({ label, value, set }: { label: string; value: unknown; set: (v: unknown) => void }) {
@@ -40,7 +53,10 @@ function InputArea({ s }: { s: Simple }) {
   const form = s.form!;
   const fileRef = useRef<HTMLInputElement>(null);
   const [over, setOver] = useState(false);
-  const { kind, label, accept } = form.input;
+  const kind = s.inputMode;
+  const { label, accept } = form.input;
+  const modes = availableInputModes(form, isDesktop);
+  const canMulti = modes.includes("files");
   const p = s.inputParams ?? {};
 
   if (kind === "file" || kind === "files") {
@@ -67,15 +83,27 @@ function InputArea({ s }: { s: Simple }) {
           type="file"
           hidden
           accept={accept}
-          multiple={many}
+          multiple={many || canMulti}
           onChange={(e) => {
             s.giveFiles([...(e.target.files ?? [])]);
             e.target.value = "";
           }}
         />
-        <button onClick={() => fileRef.current?.click()}>{chosen.length ? (many ? "Choose other files…" : "Choose another file…") : many ? "Choose files…" : "Choose a file…"}</button>
+        <button onClick={() => fileRef.current?.click()}>
+          {chosen.length
+            ? many || canMulti
+              ? "Choose other files…"
+              : "Choose another file…"
+            : many || canMulti
+              ? "Choose files…"
+              : "Choose a file…"}
+        </button>
         <span className="muted">
-          {chosen.length === 0 ? `or drop ${many ? "them" : "it"} here` : chosen.length === 1 ? chosen[0] : `${chosen.length} files: ${chosen.slice(0, 3).join(", ")}${chosen.length > 3 ? "…" : ""}`}
+          {chosen.length === 0
+            ? `or drop ${many || canMulti ? "one or more here" : "it here"}`
+            : chosen.length === 1
+              ? chosen[0]
+              : `${chosen.length} files: ${chosen.slice(0, 3).join(", ")}${chosen.length > 3 ? "…" : ""}`}
         </span>
       </div>
     );
@@ -85,6 +113,8 @@ function InputArea({ s }: { s: Simple }) {
     const rt = s.inputId ? s.runtime[s.inputId] : undefined;
     // "12 new of 140 in Holiday", or why there's nothing to do yet.
     const about = folder ? (rt?.info ?? rt?.error ?? "") : "";
+    const hasOnlyNewField = form.fields.some((f) => f.node === form.input.node && f.param === "onlyNew");
+    const hasSubfoldersField = form.fields.some((f) => f.node === form.input.node && f.param === "subfolders");
     return (
       <div className="simple-input-folder">
         <div className="simple-input-folder-row">
@@ -95,11 +125,37 @@ function InputArea({ s }: { s: Simple }) {
             {folder || "No folder yet"}
           </span>
         </div>
+        {(!hasOnlyNewField || !hasSubfoldersField) && (
+          <div className="simple-folder-toggles">
+            {!hasOnlyNewField && (
+              <label className="simple-check">
+                <input
+                  type="checkbox"
+                  checked={!!p.onlyNew}
+                  disabled={s.rendering}
+                  onChange={(e) => s.setInputParam("onlyNew", e.target.checked)}
+                />
+                <span>Only files not done before</span>
+              </label>
+            )}
+            {!hasSubfoldersField && (
+              <label className="simple-check">
+                <input
+                  type="checkbox"
+                  checked={!!p.subfolders}
+                  disabled={s.rendering}
+                  onChange={(e) => s.setInputParam("subfolders", e.target.checked)}
+                />
+                <span>Include sub-folders</span>
+              </label>
+            )}
+          </div>
+        )}
         {(!!about || (!!folder && !!p.onlyNew)) && (
           <div className="simple-input-folder-row">
             <span className="muted simple-folder-about">{about}</span>
             {!!p.onlyNew && (
-              <button className="link" onClick={() => void s.forgetDone()} disabled={s.rendering} title="Count every photo in the folder as new again">
+              <button className="link" onClick={() => void s.forgetDone()} disabled={s.rendering} title="Count every file in the folder as new again">
                 Forget what was done
               </button>
             )}
@@ -139,21 +195,78 @@ function activity(s: Simple): string {
 }
 
 export function SimpleForm({ s, message, onOpenAsGraph }: { s: Simple; message: string; onOpenAsGraph: () => void }) {
+  const [comparing, setComparing] = useState(false);
+  const [cropMode, setCropMode] = useState(s.workflow?.id === "resize-crop-image");
+  const [timelineCollapsed, setTimelineCollapsed] = useState(false);
+  const [copiedId, setCopiedId] = useState<string | null>(null);
   const w = s.workflow!;
   const form = w.form;
   const types = s.nodes.map((n) => n.data.type);
-  const problems = formProblems(form, types, (t) => REGISTRY.get(t));
+  const activeForm = useMemo(() => ({ ...form, input: { ...form.input, kind: s.inputMode } }), [form, s.inputMode]);
+  const problems = formProblems(activeForm, types, (t) => REGISTRY.get(t));
+  const modes = availableInputModes(form, isDesktop);
+  const hasFolderSwitch = modes.includes("folder") && (modes.includes("file") || modes.includes("files"));
   const preview = s.previewId ? s.runtime[s.previewId] : undefined;
+  const inputRt = s.inputId ? s.runtime[s.inputId] : undefined;
+  const transformIdx = form.topic === "image" ? s.nodes.findIndex((n) => n.data.type === "media.transform") : -1;
+  const transformNode = transformIdx >= 0 ? s.nodes[transformIdx] : undefined;
+  const canCrop = Boolean(transformNode && inputRt?.bitmap && !s.missing);
+  const canCompare = Boolean(preview?.bitmap && inputRt?.bitmap && s.inputId && s.previewId && s.inputId !== s.previewId);
+  const pdfPagesIdx = s.nodes.findIndex((n) => n.data.type === "pdf.pages");
+  const pdfPagesNode = pdfPagesIdx >= 0 ? s.nodes[pdfPagesIdx] : undefined;
+  const isMergePdfs = s.nodes[form.input.node]?.data.type === "input.pdfs";
+  const hasTimeline = Boolean(s.timeline.target && s.timeline.ts && !s.missing);
   // A step that failed on what was given (a file it can't read); nothing to say before there's input.
   const failed = !s.missing && !s.rendering ? Object.values(s.runtime).find((r) => r?.status === "error" && r.error) : undefined;
   const busy = s.rendering || s.recording;
+
+  const cropValue: CropPercent = transformNode
+    ? {
+        cropX: Number(transformNode.data.params.cropX ?? 0),
+        cropY: Number(transformNode.data.params.cropY ?? 0),
+        cropW: Number(transformNode.data.params.cropW ?? 100),
+        cropH: Number(transformNode.data.params.cropH ?? 100),
+      }
+    : { cropX: 0, cropY: 0, cropW: 100, cropH: 100 };
+
+  const markCopied = (id: string) => {
+    setCopiedId(id);
+    setTimeout(() => setCopiedId((cur) => (cur === id ? null : cur)), 2000);
+  };
+
+  const handleCopyOutput = async (o: (typeof s.outputs)[number]) => {
+    try {
+      const ok = await copyOutputItem(o);
+      if (ok) {
+        markCopied(o.id);
+        s.flash("Copied to clipboard", 2500);
+      }
+    } catch (e) {
+      s.flash(e instanceof Error ? e.message : "Couldn't copy output", 4000);
+    }
+  };
+
+  const handleCopyPreviewText = async (text: string) => {
+    try {
+      if (await copyPlainText(text)) {
+        markCopied("preview-text");
+        s.flash("Copied to clipboard", 2500);
+      }
+    } catch {
+      s.flash("Couldn't copy text", 3000);
+    }
+  };
+
+  const totalOutBytes = s.outputs.reduce((sum, o) => sum + o.bytes, 0);
+  const batchDelta = s.outputs.length > 1 ? sizeDelta(s.inputBytes, totalOutBytes) : null;
 
   const field = (f: (typeof form.fields)[number]) => {
     const n = s.nodes[f.node];
     const def = n && REGISTRY.get(n.data.type);
     const pd = def?.params.find((d) => d.key === f.param);
     if (!n || !def || !pd) return null;
-    if (!(def.visible?.(f.param, n.data.params) ?? true)) return null;
+    const visParams = f.node === form.input.node && s.inputMode === "link" ? { ...n.data.params, url: s.link.trim() } : n.data.params;
+    if (!(def.visible?.(f.param, visParams) ?? true)) return null;
     const set = (v: unknown) => s.setField(f.node, f.param, v);
     const label = f.label ?? pd.label;
     if (pd.kind === "custom") return LOOK_PARAMS.has(`${def.type}:${f.param}`) ? <LookField key={`${f.node}.${f.param}`} label={label} value={n.data.params[f.param]} set={set} /> : null;
@@ -181,7 +294,33 @@ export function SimpleForm({ s, message, onOpenAsGraph }: { s: Simple; message: 
       )}
 
       <section className="simple-section">
-        <h2>{form.input.label ?? "Your file"}</h2>
+        <div className="simple-section-head">
+          <h2>{s.inputMode === "folder" ? "Your folder" : (form.input.label ?? "Your file")}</h2>
+          {hasFolderSwitch && (
+            <div className="simple-input-modes" role="tablist" aria-label="Input mode">
+              <button
+                type="button"
+                role="tab"
+                aria-selected={s.inputMode !== "folder"}
+                className={s.inputMode !== "folder" ? "on" : undefined}
+                disabled={busy}
+                onClick={() => s.setInputMode(form.input.kind === "files" ? "files" : "file")}
+              >
+                Files
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={s.inputMode === "folder"}
+                className={s.inputMode === "folder" ? "on" : undefined}
+                disabled={busy}
+                onClick={() => s.setInputMode("folder")}
+              >
+                Folder
+              </button>
+            </div>
+          )}
+        </div>
         <InputArea s={s} />
       </section>
 
@@ -192,15 +331,102 @@ export function SimpleForm({ s, message, onOpenAsGraph }: { s: Simple; message: 
         </section>
       )}
 
-      {preview && (preview.bitmap || preview.text !== undefined || preview.info) && !s.missing && (
+      {((preview && (preview.bitmap || preview.text !== undefined || preview.info)) || canCrop) && !s.missing && (
         <section className="simple-section simple-preview">
-          {preview.bitmap ? (
-            <Bitmap bitmap={preview.bitmap} className="simple-preview-img" />
-          ) : preview.text !== undefined ? (
+          {(canCrop || canCompare || preview?.text !== undefined) && (
+            <div className="simple-preview-head">
+              <span className="muted">Preview</span>
+              <div className="simple-preview-actions">
+                {canCrop && (
+                  <button
+                    type="button"
+                    className={`icon${cropMode ? " active" : ""}`}
+                    onClick={() => {
+                      setCropMode((v) => !v);
+                      setComparing(false);
+                    }}
+                    aria-pressed={cropMode}
+                  >
+                    {cropMode ? "Done cropping" : "Crop"}
+                  </button>
+                )}
+                {canCompare && (
+                  <button
+                    type="button"
+                    className={`icon${comparing ? " active" : ""}`}
+                    onClick={() => {
+                      setComparing((v) => !v);
+                      setCropMode(false);
+                    }}
+                    aria-pressed={comparing}
+                  >
+                    {comparing ? "Exit compare" : "Compare"}
+                  </button>
+                )}
+                {preview?.text !== undefined && (
+                  <button
+                    type="button"
+                    className="icon"
+                    onClick={() => void handleCopyPreviewText(preview.text!)}
+                  >
+                    {copiedId === "preview-text" ? "Copied" : "Copy text"}
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
+          {canCrop && cropMode && inputRt?.bitmap && transformNode ? (
+            <CropOverlay
+              bitmap={inputRt.bitmap}
+              value={cropValue}
+              onChange={(next) => s.setParams(transformNode.id, { ...next })}
+            />
+          ) : preview?.bitmap ? (
+            canCompare && comparing && inputRt?.bitmap ? (
+              <CompareSlider before={inputRt.bitmap} after={preview.bitmap} />
+            ) : (
+              <>
+                <Bitmap bitmap={preview.bitmap} className="simple-preview-img" hidden={s.playback.covering} />
+                {hasTimeline && <canvas ref={s.playback.canvasRef} className="simple-preview-img" hidden={!s.playback.covering} />}
+                {preview.text !== undefined && <pre className="simple-preview-text">{preview.text}</pre>}
+              </>
+            )
+          ) : preview?.text !== undefined ? (
             <pre className="simple-preview-text">{preview.text}</pre>
           ) : (
-            <p className="muted">{preview.info}</p>
+            preview?.info && <p className="muted">{preview.info}</p>
           )}
+        </section>
+      )}
+      {hasTimeline && (
+        <section className="simple-section simple-timeline-wrap">
+          <Timeline
+            tl={s.timeline}
+            playback={s.playback}
+            scrubbed={s.timeline.source}
+            shownId={s.previewId}
+            setParams={s.setParams}
+            collapsed={timelineCollapsed}
+            onToggle={() => setTimelineCollapsed((v) => !v)}
+          />
+        </section>
+      )}
+      {pdfPagesNode && s.givenFiles[0] && !s.missing && (
+        <section className="simple-section">
+          <h2>Pages</h2>
+          <PdfPagesPicker
+            file={s.givenFiles[0]}
+            pagesSpec={String(pdfPagesNode.data.params.pages ?? "")}
+            rotate={String(pdfPagesNode.data.params.rotate ?? "0")}
+            onChangePages={(spec) => s.setField(pdfPagesIdx, "pages", spec)}
+            onChangeRotate={(deg) => s.setField(pdfPagesIdx, "rotate", deg)}
+          />
+        </section>
+      )}
+      {isMergePdfs && s.givenFiles.length > 0 && !s.missing && (
+        <section className="simple-section">
+          <h2>Order</h2>
+          <PdfMergePicker files={s.givenFiles} onReorder={s.reorderInputFiles} onRemove={s.removeInputFile} />
         </section>
       )}
       {failed && <p className="simple-error">{failed.error}</p>}
@@ -233,28 +459,62 @@ export function SimpleForm({ s, message, onOpenAsGraph }: { s: Simple; message: 
           <span className={busy || message ? "simple-status" : "muted simple-status"}>{busy ? activity(s) : message || s.missing || ""}</span>
         </div>
         {s.ran && !busy && s.outputs.length > 0 && (
-          <ul className="simple-saved">
-            {s.outputs.map((o) => (
-              <li key={o.id}>
-                <span className="name" title={o.savedTo}>
-                  {o.name}
-                </span>
-                <span className="muted">{kb(o.bytes)}</span>
-                {bridge ? (
-                  <>
-                    <button className="icon" onClick={() => void bridge!.reveal(o.savedTo)}>
-                      Show in folder
-                    </button>
-                    <button className="icon" onClick={() => void bridge!.openPath(o.savedTo)}>
-                      Open
-                    </button>
-                  </>
-                ) : (
-                  <span className="muted">in your downloads</span>
-                )}
-              </li>
-            ))}
-          </ul>
+          <>
+            {batchDelta && (
+              <div className="simple-delta-row">
+                <span className={`size-delta${batchDelta.saved ? " saved" : ""}`}>Total: {batchDelta.label}</span>
+              </div>
+            )}
+            <ul className="simple-saved">
+              {s.outputs.map((o) => {
+                const canCopy = copyKindForName(o.name) !== null;
+                const singleDelta = s.outputs.length === 1 ? sizeDelta(s.inputBytes, o.bytes) : null;
+                return (
+                  <li
+                    key={o.id}
+                    draggable={isDesktop}
+                    title={isDesktop ? `Drag into Figma, Premiere, Finder… (${o.savedTo})` : o.savedTo}
+                    onDragStart={(e) => {
+                      if (!bridge) return;
+                      e.preventDefault();
+                      bridge.startDrag(o.savedTo);
+                    }}
+                  >
+                    {isDesktop && (
+                      <span className="drag-grip" aria-hidden title="Drag out to another app">
+                        ⋮⋮
+                      </span>
+                    )}
+                    <span className="name" title={o.savedTo}>
+                      {o.name}
+                    </span>
+                    {singleDelta ? (
+                      <span className={`size-delta${singleDelta.saved ? " saved" : ""}`}>{singleDelta.label}</span>
+                    ) : (
+                      <span className="muted">{kb(o.bytes)}</span>
+                    )}
+                    {canCopy && (
+                      <button type="button" className="icon" onClick={() => void handleCopyOutput(o)}>
+                        {copiedId === o.id ? "Copied" : "Copy"}
+                      </button>
+                    )}
+                    {bridge ? (
+                      <>
+                        <button type="button" className="icon" onClick={() => void bridge!.reveal(o.savedTo)}>
+                          Show in folder
+                        </button>
+                        <button type="button" className="icon" onClick={() => void bridge!.openPath(o.savedTo)}>
+                          Open
+                        </button>
+                      </>
+                    ) : (
+                      <span className="muted">in your downloads</span>
+                    )}
+                  </li>
+                );
+              })}
+            </ul>
+          </>
         )}
       </section>
 

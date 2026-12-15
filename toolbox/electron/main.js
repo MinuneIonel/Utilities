@@ -1,26 +1,38 @@
 // Electron main process: one window, native menus, and the file access a
 // browser tab doesn't have. The UI itself is the Vite build in dist/.
-import { BrowserWindow, Menu, app, dialog, ipcMain, net, protocol, session, shell, systemPreferences } from "electron";
-import { existsSync } from "node:fs";
+import { BrowserWindow, ClipboardItem, Menu, app, clipboard, dialog, globalShortcut, ipcMain, nativeImage, net, protocol, session, shell, systemPreferences } from "electron";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { access, copyFile, mkdir, readFile, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { USAGE, commandLinePaths, createRunSaves, findInputs, isRun, parseRunArgs, runAllowList } from "./cli.js";
 import { foldersInGraph, isInside, KIND_EXTS, listFolder, runFileName } from "./folder-list.js";
-import { createRecent, graphPathsIn, recentLabel } from "./graph-files.js";
+import { createRecent, graphPathsIn, isGraphPath, mediaPathsIn, recentLabel } from "./graph-files.js";
 import { consentText, pathsInGraph } from "./local-files.js";
 import { registerModels } from "./models.js";
 import { createPathSet } from "./path-set.js";
 import { serveRange } from "./range.js";
-import { numberedOwn, saveAction, subFolder } from "./save-policy.js";
+import {
+  MAX_COPY_TEXT_BYTES,
+  copyKindForPath,
+  isAllowedWrittenPath,
+  isSafeSaveName,
+  isSafeToOpenPath,
+  numberedOwn,
+  saveAction,
+  saveFoldersInGraph,
+  stripUntrustedSignIn,
+  subFolder,
+} from "./save-policy.js";
 import { createScratch } from "./scratch.js";
-import { registerTools } from "./tools.js";
+import { killAllTools, registerTools } from "./tools.js";
+import { createTray } from "./tray.js";
 import { registerUpdater } from "./updater.js";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const dist = path.resolve(here, "../dist");
-const devUrl = process.env.TOOLBOX_DEV_URL;
+const devUrl = app.isPackaged ? undefined : process.env.TOOLBOX_DEV_URL;
 
 // A real origin for the UI (instead of file://) so module workers and wasm load normally.
 protocol.registerSchemesAsPrivileged([
@@ -50,6 +62,8 @@ function noDialogs() {
 let runAllowed = (_p) => false;
 /** In a --run: the folders it may list (given with --input, or named by the graph's Folder of files nodes). */
 let runFolders = [];
+/** In a --run: the folders Save nodes may write into (given with --out, --set, or named in the graph). */
+let runSaveFolders = [];
 
 /** @type {BrowserWindow | null} */
 let win = null;
@@ -59,6 +73,7 @@ const ALLOWED = new Set(["media", "fullscreen", "clipboard-sanitized-write"]);
 
 /** Webcam nodes need the camera, and the microphone to record sound; macOS asks the user once for each. */
 function allowCamera() {
+  session.defaultSession.setPermissionCheckHandler((_wc, permission) => ALLOWED.has(permission));
   session.defaultSession.setPermissionRequestHandler((_wc, permission, callback, details) => {
     if (!ALLOWED.has(permission)) return callback(false);
     if (permission !== "media" || process.platform !== "darwin") return callback(true);
@@ -84,12 +99,17 @@ function createWindow() {
     webPreferences: { preload: path.join(here, "preload.cjs"), contextIsolation: true, sandbox: true },
   });
   win.loadURL(devUrl ?? "app://toolbox/index.html");
-  // Graph files wait until the page (again, after a reload) says it's listening for them.
+  // Graph files and media drops wait until the page (again, after a reload) says it's listening for them.
   windowListening = false;
-  win.webContents.on("did-start-loading", () => (windowListening = false));
+  mediaListening = false;
+  win.webContents.on("did-start-loading", () => {
+    windowListening = false;
+    mediaListening = false;
+  });
   // A file dropped outside the canvas would otherwise replace the app with that file,
   // losing the graph; links open in the browser instead of a bare window.
   win.webContents.on("will-navigate", (e) => e.preventDefault());
+  win.webContents.on("will-attach-webview", (e) => e.preventDefault());
   win.webContents.setWindowOpenHandler(({ url }) => {
     if (/^https?:/.test(url)) void shell.openExternal(url);
     return { action: "deny" };
@@ -113,6 +133,7 @@ function buildMenu() {
         { type: "separator" },
         { label: "Save Graph", accelerator: "CmdOrCtrl+S", click: () => send("save") },
         { label: "Save Graph As…", accelerator: "Shift+CmdOrCtrl+S", click: () => send("saveAs") },
+        { label: "Save as Simple Tool…", click: () => send("pinTool") },
         { label: "Close Graph", accelerator: "CmdOrCtrl+W", click: () => send("closeTab") },
         { type: "separator" },
         { label: "Render", accelerator: "CmdOrCtrl+R", click: () => send("render") },
@@ -197,6 +218,18 @@ const exists = (p) => access(p).then(() => true, () => false);
 let written;
 const writtenFiles = () => (written ??= createPathSet(path.join(app.getPath("userData"), "written-files.json")));
 
+/** Folders Save nodes may write into: Downloads, folders picked in a dialog, or safe folders named in opened graphs. */
+const allowedSaveFile = () => path.join(app.getPath("userData"), "allowed-save-folders.json");
+let allowedSaves;
+let adoptSaveFolders;
+const allowedSaveFolders = () => {
+  if (!allowedSaves) {
+    adoptSaveFolders = !existsSync(allowedSaveFile());
+    allowedSaves = createPathSet(allowedSaveFile(), 500);
+  }
+  return allowedSaves;
+};
+
 /** Where big results wait on disk (see scratch.js); made when the app starts. */
 let scratchFolder;
 const scratch = () => (scratchFolder ??= createScratch(app.getPath("temp")));
@@ -214,25 +247,31 @@ ipcMain.handle("save-file", async (_e, name, data, folder, opts = {}) => {
   // Only Toolbox's own results are copied by path: the window never names any other file.
   if (from !== undefined && !scratch().inside(from)) throw new Error("Toolbox can only save its own results by path");
   const put = (to) => (from !== undefined ? copyFile(from, to) : writeFile(to, data));
+  const baseName = path.basename(String(name ?? ""));
+  if (!isSafeSaveName(baseName)) throw new Error("Toolbox can't save a file with that name");
   let target;
   if (folder) {
-    folder = subFolder(folder, opts.sub);
+    const rootFolder = path.resolve(String(folder));
+    if (!allowedSaveFolders().has(rootFolder) && !runSaveFolders.includes(rootFolder)) {
+      throw new Error("Choose a folder to save in first");
+    }
+    folder = subFolder(rootFolder, opts.sub);
     await mkdir(folder, { recursive: true });
-    target = path.join(folder, path.basename(name));
+    target = path.join(folder, baseName);
     const own = Array.isArray(opts.own) ? opts.own.filter((p) => typeof p === "string" && writtenFiles().has(p)).map((p) => path.resolve(p)) : [];
     let isOwn = own.includes(path.resolve(target));
     const taken = await exists(target);
     // It numbered its file last time because the name was taken: that numbered file is the one to replace.
     if (taken && !isOwn && saveAction(true, opts.exists, true) === "replace") {
-      const mine = numberedOwn(own, folder, path.basename(name));
+      const mine = numberedOwn(own, folder, baseName);
       if (mine && (await exists(mine))) [target, isOwn] = [mine, true];
     }
     const action = saveAction(taken, opts.exists, isOwn);
     if (action === "skip") return { path: target, kept: true };
-    if (action === "number") target = await freeName(folder, path.basename(name));
+    if (action === "number") target = await freeName(folder, baseName);
     if (action === "replace") {
       // Written next to it first, so a failed write never loses the earlier file.
-      const part = `${target}.part`;
+      const part = `${target}.${process.pid}.part`;
       try {
         await put(part);
         await rename(part, target);
@@ -263,12 +302,18 @@ ipcMain.handle("scratch-close", (_e, id) => scratch().close(String(id)));
 ipcMain.handle("scratch-delete", (_e, paths) => scratch().remove(paths));
 
 // Simple view saves here until a folder is picked.
-ipcMain.handle("default-folder", () => app.getPath("downloads"));
+ipcMain.handle("default-folder", () => {
+  const d = app.getPath("downloads");
+  allowedSaveFolders().add(d);
+  return d;
+});
 
 ipcMain.handle("choose-folder", async () => {
   noDialogs();
   const r = await dialog.showOpenDialog(win, { properties: ["openDirectory", "createDirectory"] });
-  return r.canceled ? null : r.filePaths[0];
+  const chosen = r.canceled ? null : r.filePaths[0];
+  if (chosen) allowedSaveFolders().add(chosen);
+  return chosen;
 });
 
 /**
@@ -305,7 +350,19 @@ async function inAllowedFolder(p) {
  */
 ipcMain.handle("list-folder", async (_e, req = {}) => {
   const folder = typeof req?.folder === "string" ? req.folder : "";
-  if (!folder || !path.isAbsolute(folder) || !(allowedFolders().has(folder) || runFolders.some((d) => path.resolve(d) === path.resolve(folder) || isInside(d, folder)))) return { entries: [], more: false, refused: true };
+  if (!folder || !path.isAbsolute(folder)) return { entries: [], more: false, refused: true };
+  const realTarget = await realpath(folder).catch(() => null);
+  let permitted = allowedFolders().has(folder);
+  if (!permitted && realTarget) {
+    for (const d of runFolders) {
+      const realD = await realpath(d).catch(() => path.resolve(d));
+      if (realD === realTarget || isInside(realD, realTarget)) {
+        permitted = true;
+        break;
+      }
+    }
+  }
+  if (!permitted) return { entries: [], more: false, refused: true };
   const s = await stat(folder).catch(() => null);
   if (!s?.isDirectory()) return { entries: [], more: false, missing: true };
   const exts = KIND_EXTS[req.kind] ?? KIND_EXTS.images;
@@ -358,12 +415,19 @@ ipcMain.on("local-allow", (_e, p) => allowedFiles().add(p));
 // The window sends every open graph (one per tab), or a single one from before tabs.
 ipcMain.handle("adopt-autosave", (_e, texts) => {
   allowedFiles();
+  allowedSaveFolders();
   const list = (Array.isArray(texts) ? texts : [texts]).filter((t) => typeof t === "string");
-  if (!adoptAutosave || !list.length) return;
-  adoptAutosave = false;
-  allowed.add(...list.flatMap((t) => pathsInGraph(t)));
-  // Written even when empty: this happens once, so a graph opened later without its files isn't adopted next launch.
-  allowed.save();
+  if (adoptAutosave && list.length) {
+    adoptAutosave = false;
+    allowed.add(...list.flatMap((t) => pathsInGraph(t)));
+    // Written even when empty: this happens once, so a graph opened later without its files isn't adopted next launch.
+    allowed.save();
+  }
+  if (adoptSaveFolders && list.length) {
+    adoptSaveFolders = false;
+    allowedSaves.add(...list.flatMap((t) => saveFoldersInGraph(t)));
+    allowedSaves.save();
+  }
 });
 
 /** Graph files the person picked in an open or save dialog (or opened with Toolbox): the only ones Save writes over without asking. */
@@ -387,7 +451,8 @@ function rememberGraph(p) {
  * the Open dialog, Open Recent, and files opened with Toolbox from outside.
  */
 async function readGraphFile(p) {
-  const text = await readFile(p, "utf8");
+  let text = await readFile(p, "utf8");
+  const trustedGraph = graphFiles().has(p);
   const named = pathsInGraph(text).filter((f) => !allowedFiles().has(f));
   const wanted = (await Promise.all(named.map(async (f) => ((await isFile(f)) ? f : null)))).filter(Boolean);
   // A "Folder of files" node reads every file in its folder, so a folder is asked about the same way.
@@ -407,6 +472,8 @@ async function readGraphFile(p) {
       allowedFolders().add(...wantedDirs);
     }
   }
+  allowedSaveFolders().add(...saveFoldersInGraph(text));
+  if (!trustedGraph) text = stripUntrustedSignIn(text);
   rememberGraph(p);
   return { name: path.basename(p), path: p, text };
 }
@@ -423,7 +490,7 @@ ipcMain.handle("open-graph", async () => {
 
 /** Writes a graph file next to its old self first, so a failed write never loses the old one. */
 async function writeGraph(p, text) {
-  const part = `${p}.part`;
+  const part = `${p}.${process.pid}.part`;
   try {
     await writeFile(part, text, "utf8");
     await rename(part, p);
@@ -470,8 +537,49 @@ ipcMain.handle("ask", async (_e, message, detail, buttons) => {
 /** Whether the page is ready for graph files from outside; until then they wait in `waiting`. */
 let windowListening = false;
 let waiting = [];
+/** Whether the page is ready for media files dropped on the Dock/tray or opened via Finder; until then they wait here. */
+let mediaListening = false;
+let waitingMedia = [];
 /** One at a time, so their questions about files don't pile up on top of each other. */
 let opening = Promise.resolve();
+
+function showAndFocus() {
+  if (!win && app.isReady() && !runArgs) createWindow();
+  if (!win) return;
+  if (win.isMinimized()) win.restore();
+  win.show();
+  win.focus();
+}
+
+/** Routes media files or a folder dropped on the Dock/tray or opened via "Open With" into Simple Home. */
+async function openMediaFromOutside(paths) {
+  const clean = paths.filter((p) => typeof p === "string" && p.length > 0).map((p) => path.resolve(p));
+  if (!clean.length) return;
+  const resolvedFiles = [];
+  let folderPath = null;
+  for (const p of clean) {
+    const s = await stat(p).catch(() => null);
+    if (!s) continue;
+    if (s.isDirectory()) {
+      folderPath = p;
+      allowedFolders().add(p);
+      break;
+    }
+    if (s.isFile()) {
+      allowedFiles().add(p);
+      resolvedFiles.push(p);
+    }
+  }
+  const payload = folderPath ? { paths: [folderPath], isDir: true } : resolvedFiles.length ? { paths: resolvedFiles, isDir: false } : null;
+  if (!payload) return;
+  if (!win || !mediaListening) {
+    waitingMedia.push(payload);
+    if (app.isReady() && !win && !runArgs) createWindow();
+    return;
+  }
+  showAndFocus();
+  win.webContents.send("open-media-files", payload);
+}
 
 /** Opens a graph file in a tab: from Open Recent, a double-click in the Finder or Explorer, or the command line. */
 function openFromOutside(p) {
@@ -500,10 +608,21 @@ ipcMain.handle("open-file-ready", () => {
   for (const p of list) openFromOutside(p);
 });
 
+ipcMain.handle("open-media-ready", () => {
+  mediaListening = true;
+  const list = waitingMedia;
+  waitingMedia = [];
+  for (const payload of list) {
+    showAndFocus();
+    win?.webContents.send("open-media-files", payload);
+  }
+});
+
 // macOS hands over files opened with Toolbox (a double-click, or dropped on the Dock icon) this way, even before the app is ready.
 app.on("open-file", (e, p) => {
   e.preventDefault();
-  openFromOutside(p);
+  if (isGraphPath(p)) openFromOutside(p);
+  else void openMediaFromOutside([p]);
 });
 
 // Windows and Linux start a second Toolbox with the file's path; it quits at once and the path arrives here.
@@ -513,19 +632,176 @@ app.on("second-instance", (_e, argv, cwd) => {
     win.focus();
   }
   for (const p of graphPathsIn(argv.slice(1), cwd)) openFromOutside(p);
+  const media = mediaPathsIn(argv.slice(1), cwd);
+  if (media.length) void openMediaFromOutside(media);
+});
+
+// ------------------------------------------------------------ Desktop prefs, Tray & opt-in Global Shortcut
+
+const DEFAULT_SHORTCUT = "CommandOrControl+Shift+Space";
+const DEFAULT_PREFS = { quickLaunchShortcut: "", showTray: true };
+let desktopPrefs = null;
+let trayHandle = null;
+/** Top 5 recent Simple View tools mirrored into the system tray menu. */
+let recentTools = [];
+
+function prefsFile() {
+  return path.join(app.getPath("userData"), "prefs.json");
+}
+
+function readDesktopPrefs() {
+  if (desktopPrefs) return desktopPrefs;
+  try {
+    const raw = JSON.parse(readFileSync(prefsFile(), "utf8"));
+    desktopPrefs = {
+      quickLaunchShortcut: typeof raw?.quickLaunchShortcut === "string" ? raw.quickLaunchShortcut : "",
+      showTray: typeof raw?.showTray === "boolean" ? raw.showTray : true,
+    };
+  } catch {
+    desktopPrefs = { ...DEFAULT_PREFS };
+  }
+  return desktopPrefs;
+}
+
+function writeDesktopPrefs(patch) {
+  const cur = readDesktopPrefs();
+  desktopPrefs = {
+    quickLaunchShortcut: typeof patch?.quickLaunchShortcut === "string" ? patch.quickLaunchShortcut : cur.quickLaunchShortcut,
+    showTray: typeof patch?.showTray === "boolean" ? patch.showTray : cur.showTray,
+  };
+  try {
+    writeFileSync(prefsFile(), JSON.stringify(desktopPrefs, null, 2), "utf8");
+  } catch {
+    /* ignore */
+  }
+  applyDesktopPrefs();
+  return desktopPrefs;
+}
+
+function applyDesktopPrefs() {
+  if (runArgs || !app.isReady()) return;
+  const prefs = readDesktopPrefs();
+  try {
+    globalShortcut.unregisterAll();
+    if (prefs.quickLaunchShortcut) {
+      globalShortcut.register(prefs.quickLaunchShortcut, () => {
+        showAndFocus();
+        send("quickLaunch");
+      });
+    }
+  } catch {
+    /* shortcut may be invalid or unavailable in headless CI */
+  }
+  if (prefs.showTray && !trayHandle) {
+    const iconName = process.platform === "darwin" ? "trayTemplate.png" : "icon.png";
+    trayHandle = createTray({
+      iconPath: path.resolve(here, "../build", iconName),
+      onShow: () => showAndFocus(),
+      onDropFiles: (files) => void openMediaFromOutside(files),
+      getPrefs: readDesktopPrefs,
+      getRecentTools: () => recentTools,
+      onOpenTool: (id) => {
+        showAndFocus();
+        win?.webContents.send("open-tool", String(id));
+      },
+      onToggleShortcut: () => {
+        const cur = readDesktopPrefs();
+        writeDesktopPrefs({ quickLaunchShortcut: cur.quickLaunchShortcut ? "" : DEFAULT_SHORTCUT });
+      },
+      onQuit: () => app.quit(),
+    });
+  } else if (!prefs.showTray && trayHandle) {
+    trayHandle.destroy();
+    trayHandle = null;
+  } else {
+    trayHandle?.refreshMenu();
+  }
+}
+
+ipcMain.handle("get-prefs", () => readDesktopPrefs());
+ipcMain.handle("set-prefs", (_e, patch) => writeDesktopPrefs(patch));
+ipcMain.on("set-recent-tools", (_e, list) => {
+  if (!Array.isArray(list)) return;
+  recentTools = list
+    .filter((x) => x && typeof x.id === "string" && typeof x.title === "string" && x.id.length > 0 && x.title.length > 0)
+    .slice(0, 5)
+    .map((x) => ({ id: x.id.slice(0, 80), title: x.title.slice(0, 80) }));
+  trayHandle?.refreshMenu();
 });
 
 // shell.openPath runs whatever it's given, so only files Toolbox wrote.
 ipcMain.handle("reveal", (_e, p) => {
   if (writtenFiles().has(p)) shell.showItemInFolder(p);
 });
-ipcMain.handle("open-path", async (_e, p) => (writtenFiles().has(p) ? shell.openPath(p) : "Toolbox didn't write that file"));
+ipcMain.handle("open-path", async (_e, p) => {
+  if (!writtenFiles().has(p)) return "Toolbox didn't write that file";
+  if (!isSafeToOpenPath(p)) return "Toolbox won't run executable files; use Show in folder instead";
+  return shell.openPath(p);
+});
+
+// Copy a Toolbox-written image or text output straight to the system clipboard.
+ipcMain.handle("copy-output", async (_e, p) => {
+  if (!isAllowedWrittenPath(p, (x) => writtenFiles().has(x))) throw new Error("Toolbox didn't write that file");
+  const resolved = path.resolve(p);
+  if (!existsSync(resolved)) throw new Error("File no longer exists");
+  const kind = copyKindForPath(resolved);
+  if (kind === "image") {
+    const img = nativeImage.createFromPath(resolved);
+    if (img.isEmpty()) throw new Error("Couldn't read image for clipboard");
+    if (typeof clipboard.writeImage === "function") {
+      clipboard.writeImage(img);
+    } else {
+      await clipboard.write([new ClipboardItem({ "image/png": new Blob([img.toPNG()], { type: "image/png" }) })]);
+    }
+    return { kind: "image" };
+  }
+  if (kind === "text") {
+    const s = await stat(resolved);
+    if (s.size > MAX_COPY_TEXT_BYTES) throw new Error("Text file is too large to copy");
+    await clipboard.writeText(await readFile(resolved, "utf8"));
+    return { kind: "text" };
+  }
+  throw new Error("Only image and text outputs can be copied");
+});
+
+// Native OS drag-out of a Toolbox-written output file into Figma, Premiere, Finder, etc.
+ipcMain.on("start-drag", async (e, p) => {
+  if (!isAllowedWrittenPath(p, (x) => writtenFiles().has(x))) return;
+  const resolved = path.resolve(p);
+  if (!existsSync(resolved)) return;
+  let icon;
+  try {
+    if (copyKindForPath(resolved) === "image") {
+      const img = nativeImage.createFromPath(resolved);
+      if (!img.isEmpty()) icon = img.resize({ width: 64 });
+    }
+    if (!icon || icon.isEmpty()) icon = await app.getFileIcon(resolved, { size: "normal" });
+  } catch {
+    icon = nativeImage.createEmpty();
+  }
+  if (icon && !icon.isEmpty()) {
+    e.sender.startDrag({ file: resolved, icon });
+  } else {
+    const fallback = nativeImage.createFromPath(path.resolve(here, "../build/icon.png")).resize({ width: 48 });
+    e.sender.startDrag({ file: resolved, icon: fallback });
+  }
+});
 
 /** Edit menu commands for text fields, which the window hands back when one has focus. */
 const TEXT_EDITS = new Set(["undo", "redo", "cut", "copy", "paste", "selectAll"]);
 ipcMain.handle("edit-text", (e, command) => {
   if (TEXT_EDITS.has(command)) e.sender[command]();
 });
+
+const APP_CSP =
+  "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' data: blob:; worker-src 'self' blob:; connect-src 'self' data: blob: https://github.com https://*.githubusercontent.com; font-src 'self' data:; object-src 'none'; base-uri 'self'; frame-ancestors 'none'";
+
+/** Adds security headers to a Response without consuming its body stream. */
+function withHeaders(res, extra) {
+  const headers = new Headers(res.headers);
+  for (const [k, v] of Object.entries(extra)) headers.set(k, v);
+  return new Response(res.body, { status: res.status, statusText: res.statusText, headers });
+}
 
 /**
  * A file the window was given, read again from disk; anything else is refused. With a Range
@@ -534,34 +810,52 @@ ipcMain.handle("edit-text", (e, command) => {
 async function readLocal(p, range) {
   if (!allowedFiles().has(p) && !runAllowed(p) && !(await inAllowedFolder(p))) return new Response("Toolbox wasn't given this file", { status: 403 });
   if (!(await isFile(p))) return new Response("Not found", { status: 404 });
-  return range ? serveRange(p, range) : net.fetch(pathToFileURL(p).toString());
+  const res = range ? await serveRange(p, range) : await net.fetch(pathToFileURL(p).toString());
+  return withHeaders(res, { "X-Content-Type-Options": "nosniff", "Content-Security-Policy": "sandbox" });
 }
 
 /** A result in the scratch folder, by its file name; nothing outside that folder. */
 async function readScratch(name, range) {
   const p = path.join(scratch().dir, name);
   if (!name || name !== path.basename(name) || !scratch().inside(p) || !(await isFile(p))) return new Response("Not found", { status: 404 });
-  return serveRange(p, range);
+  const res = await serveRange(p, range);
+  return withHeaders(res, { "X-Content-Type-Options": "nosniff", "Content-Security-Policy": "sandbox" });
 }
 
 /** The app's own pages and files, and the files on disk it may read (app://toolbox/…). */
-function serveApp(req) {
+async function serveApp(req) {
   const { pathname } = new URL(req.url);
   // Files dropped into a graph earlier, read again from where they are on disk.
   const range = req.headers.get("range");
-  if (pathname.startsWith("/@local/")) return readLocal(decodeURIComponent(pathname.slice("/@local/".length)), range);
+  let decoded;
+  try {
+    decoded = decodeURIComponent(pathname);
+  } catch {
+    return new Response("Bad request", { status: 400 });
+  }
+  if (pathname.startsWith("/@local/")) return readLocal(decoded.slice("/@local/".length), range);
   // Big results waiting on disk (an encoded video, a download), read a piece at a time.
-  if (pathname.startsWith("/@scratch/")) return readScratch(decodeURIComponent(pathname.slice("/@scratch/".length)), range);
-  const file = path.normalize(path.join(dist, decodeURIComponent(pathname)));
+  if (pathname.startsWith("/@scratch/")) return readScratch(decoded.slice("/@scratch/".length), range);
+  const file = path.normalize(path.join(dist, decoded));
   if (!file.startsWith(dist + path.sep)) return new Response("Not found", { status: 404 });
-  return net.fetch(pathToFileURL(file).toString());
+  const res = await net.fetch(pathToFileURL(file).toString());
+  return file.endsWith(".html") ? withHeaders(res, { "Content-Security-Policy": APP_CSP, "X-Content-Type-Options": "nosniff" }) : res;
 }
 
-/** Saves now what the app remembers, and removes the scratch folder. */
+/** Saves now what the app remembers, kills running tools, and removes the scratch folder. */
 function cleanUp() {
+  try {
+    globalShortcut.unregisterAll();
+  } catch {
+    /* ignore */
+  }
+  trayHandle?.destroy();
+  trayHandle = null;
+  killAllTools();
   written?.flush();
   allowed?.flush();
   allowedDirs?.flush();
+  allowedSaves?.flush();
   graphFilesSet?.flush();
   scratchFolder?.clear();
 }
@@ -596,6 +890,8 @@ async function startRun(run) {
   // The run may read what its command line names, and what the graph it was told to run names.
   runFolders = [...inputs.filter((i) => i.dir).map((i) => i.path), ...foldersInGraph(graphText)];
   runAllowed = runAllowList([...commandLinePaths(run, inputs), ...pathsInGraph(graphText)], runFolders);
+  const setFolders = run.sets.filter((s) => s.param === "folder" && typeof s.value === "string" && path.isAbsolute(s.value)).map((s) => path.resolve(s.value));
+  runSaveFolders = [...new Set([run.out, ...saveFoldersInGraph(graphText), ...setFolders].filter(Boolean).map((d) => path.resolve(d)))];
   const saves = createRunSaves(path.join(app.getPath("userData"), "run-saves.json"));
   const request = { graphText, graphPath: run.graph, sets: run.sets, inputs, out: run.out, own: saves.get(run.graph) };
 
@@ -609,6 +905,7 @@ async function startRun(run) {
   });
   const wc = win.webContents;
   wc.on("will-navigate", (e) => e.preventDefault());
+  wc.on("will-attach-webview", (e) => e.preventDefault());
   wc.setWindowOpenHandler(() => ({ action: "deny" }));
   wc.on("render-process-gone", (_e, d) => fail(`Toolbox stopped unexpectedly (${d.reason})`, 1));
   wc.on("did-fail-load", (_e, _code, desc) => fail(`Toolbox couldn't start (${desc})`, 1));
@@ -639,8 +936,8 @@ async function startRun(run) {
 app.whenReady().then(() => {
   if (!firstInstance) return;
   scratch();
-  // Tools read the files the person gave Toolbox, and Toolbox's own results in the scratch folder.
-  registerTools((p) => allowedFiles().has(p) || runAllowed(p) || scratch().inside(p), scratch());
+  // Tools read the files the person gave Toolbox, allowed folders, and Toolbox's own results in the scratch folder.
+  registerTools(async (p) => allowedFiles().has(p) || runAllowed(p) || scratch().inside(p) || (await inAllowedFolder(p)), scratch());
   registerModels();
   if (runArgs) {
     // No Dock icon for a run on a Mac.
@@ -652,8 +949,11 @@ app.whenReady().then(() => {
   protocol.handle("app", serveApp);
   buildMenu();
   createWindow();
-  // A graph file Toolbox was started with (Windows and Linux).
+  applyDesktopPrefs();
+  // Graph or media files Toolbox was started with (Windows and Linux).
   for (const p of graphPathsIn(process.argv.slice(1), process.cwd())) openFromOutside(p);
+  const startMedia = mediaPathsIn(process.argv.slice(1), process.cwd());
+  if (startMedia.length) void openMediaFromOutside(startMedia);
   app.on("activate", () => {
     if (!win) createWindow();
   });

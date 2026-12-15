@@ -49,6 +49,7 @@ export class MusicAccumulator {
   private env: number[] = [];
   private envDone = 0;
   private windows: Float32Array[] = [];
+  private hasWindow = false;
   private onsets = 0;
   private loudFrames = 0;
   readonly fps: number;
@@ -193,8 +194,9 @@ export class MusicAccumulator {
     let mean = 0;
     for (let i = 0; i < n; i++) mean += x[i];
     mean /= n;
-    const hopPart = Math.min(n, this.winHop);
-    for (let i = n - hopPart; i < n - 1; i++) if (i > 0 && x[i] > 2 * mean && x[i] > x[i - 1] && x[i] >= x[i + 1]) this.onsets++;
+    const from = this.hasWindow ? Math.max(1, n - Math.min(n, this.winHop)) : 1;
+    this.hasWindow = true;
+    for (let i = from; i < n - 1; i++) if (x[i] > 2 * mean && x[i] > x[i - 1] && x[i] >= x[i + 1]) this.onsets++;
     for (let i = 0; i < n; i++) x[i] = (x[i] - mean) * (0.5 - 0.5 * Math.cos((2 * Math.PI * i) / n));
     const lags = Math.min(MAX_LAG, n - 1);
     const acf = new Float32Array(lags + 1);
