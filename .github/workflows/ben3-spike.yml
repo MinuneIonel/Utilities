@@ -1,0 +1,87 @@
+# One-off spike: converts the open BEN3 background model to ONNX, checks the ONNX
+# matches PyTorch, and puts it next to Toolbox's current Best model on a few photos.
+# The first run published the models-ben3-v1 prerelease that Toolbox's "Finest" model
+# downloads from; later runs leave those files alone. Run it by hand to redo the comparison.
+name: BEN3 spike
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  convert:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install
+        run: |
+          pip install --index-url https://download.pytorch.org/whl/cpu torch==2.7.1
+          pip install "git+https://github.com/PramaLLC/BEN3.git" transformers==4.57.1 onnx==1.17.0 onnxruntime==1.23.2 "numpy<2" scikit-image pillow huggingface_hub
+      - name: Convert to ONNX (512 and 1024, fp32 and fp16)
+        run: |
+          python spikes/ben3/export.py out 512
+          python spikes/ben3/export.py out 1024
+          free -m
+      - name: Compare with IS-Net
+        run: |
+          curl -sSfL -o isnet.onnx https://github.com/danielgatis/rembg/releases/download/v0.0.0/isnet-general-use.onnx
+          python spikes/ben3/fetch_images.py images
+          python spikes/ben3/compare.py out/ben3-1024-fp16.onnx isnet.onnx images compare
+          python spikes/ben3/compare.py out/ben3-512-fp16.onnx isnet.onnx images compare512
+      - name: Summary
+        if: always()
+        run: |
+          echo '```' >> $GITHUB_STEP_SUMMARY
+          cat out/report.json compare/compare.json >> $GITHUB_STEP_SUMMARY 2>/dev/null || true
+          echo '```' >> $GITHUB_STEP_SUMMARY
+      - name: Publish the fp16 models on the models-ben3-v1 prerelease (once)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh release view models-ben3-v1 -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "Already published; Toolbox pins those files' checksums."
+          else
+            printf '%s\n' \
+              "BEN3 background-removal model files for Toolbox's Remove background node (Best quality). Not an app release." \
+              "" \
+              "Converted to ONNX from [PramaLLC/BEN3](https://github.com/PramaLLC/BEN3) (Hugging Face commit 7b3e49e) with spikes/ben3/export.py: fp16 weights, fp32 compute, input 1x3xNxN ImageNet-normalised RGB, output one 0-1 mask." \
+              "" \
+              "License: BEN3 is MIT (Prama LLC). The weights contain Meta's DINOv3 encoder and are distributed under the DINOv3 License: https://ai.meta.com/resources/models-and-libraries/dinov3-license/ . Built with DINOv3." > notes.md
+            cp out/report.json ben3-report.json
+            gh release create models-ben3-v1 -R "$GITHUB_REPOSITORY" --prerelease --target "$GITHUB_SHA" \
+              --title "BEN3 models for Toolbox (v1)" --notes-file notes.md \
+              out/ben3-512-fp16.onnx out/ben3-1024-fp16.onnx ben3-report.json
+            mkdir -p spikes/ben3-results && cp out/report.json spikes/ben3-results/published-report.json
+          fi
+      - name: Attach the license notices to the models prerelease
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload models-ben3-v1 -R "$GITHUB_REPOSITORY" --clobber toolbox/licenses/BEN3.md toolbox/licenses/DINOv3-LICENSE.md
+      - name: Keep the comparison on the branch (artifacts can't be read from the review machine)
+        run: |
+          mkdir -p spikes/ben3-results
+          cp compare/compare-*.jpg compare/compare.json out/report.json spikes/ben3-results/
+          mkdir -p spikes/ben3-results/512 && cp compare512/compare-*.jpg compare512/compare.json spikes/ben3-results/512/
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add spikes/ben3-results
+          git commit -m "BEN3 spike: comparison results" || exit 0
+          git pull --rebase origin ${GITHUB_REF_NAME} && git push origin HEAD:${GITHUB_REF_NAME}
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ben3-compare
+          path: |
+            out/report.json
+            compare/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ben3-onnx
+          path: out/*.onnx
+          compression-level: 0

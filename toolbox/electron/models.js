@@ -8,11 +8,15 @@ import { mkdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 
 const BASE = "https://github.com/danielgatis/rembg/releases/download/v0.0.0/";
+/** BEN3 ("Finest"), converted to ONNX for Toolbox and published on this repo; see toolbox/licenses/BEN3.md. */
+const BEN3 = "https://github.com/MinuneIonel/Utilities/releases/download/models-ben3-v1/";
 
 /** Every model Toolbox may download, with its size and SHA-256. Nothing else is fetched. */
 export const MODELS = {
   "isnet-general-use.onnx": { bytes: 178648008, sha256: "60920e99c45464f2ba57bee2ad08c919a52bbf852739e96947fbb4358c0d964a" },
   "u2netp.onnx": { bytes: 4574861, sha256: "309c8469258dda742793dce0ebea8e6dd393174f89934733ecc8b14c76f4ddd8" },
+  "ben3-512-fp16.onnx": { bytes: 216193295, sha256: "f97013a003148c7660ee95680c695800bd5438445d3bbd094b066c0fdaa86173", base: BEN3 },
+  "ben3-1024-fp16.onnx": { bytes: 216193551, sha256: "d7b0a2f8a95d12931a1838dd6a924003486cf59bbf73fb322f93260b1a338a87", base: BEN3 },
 };
 
 const home = (file) => path.join(app.getPath("userData"), "models", file);
@@ -24,7 +28,7 @@ async function download(file, report) {
   const spec = MODELS[file];
   const mb = Math.round(spec.bytes / 1e6);
   report(0, `Downloading the model (${mb} MB, once)…`);
-  const res = await net.fetch(BASE + file);
+  const res = await net.fetch((spec.base ?? BASE) + file);
   if (!res.ok || !res.body) throw new Error(`Couldn't download the background model (${res.status}). It's needed once; check the internet connection.`);
   const chunks = [];
   let got = 0;

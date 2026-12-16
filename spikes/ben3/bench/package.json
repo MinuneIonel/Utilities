@@ -1,0 +1,14 @@
+{
+  "name": "ben3-bench",
+  "private": true,
+  "type": "module",
+  "description": "Times BEN3 and IS-Net ONNX models with the runtimes Toolbox could use (onnxruntime-web WebGPU/WASM in a renderer, onnxruntime-node CPU/CoreML/DirectML in main).",
+  "scripts": {
+    "bench": "electron main.mjs"
+  },
+  "dependencies": {
+    "electron": "45.0.0",
+    "onnxruntime-node": "1.23.2",
+    "onnxruntime-web": "1.23.2"
+  }
+}
