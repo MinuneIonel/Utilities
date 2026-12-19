@@ -1,6 +1,7 @@
 // Save check (npm run build first; on Linux under xvfb-run): what a Save node with a folder does
 // when its file is already there. It replaces only the file it wrote itself, after a restart too,
 // keeps both when told to, skips when told to, and never replaces a file a graph merely names.
+import "../hidden.mjs";
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import os from "node:os";

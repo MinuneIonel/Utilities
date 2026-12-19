@@ -2,6 +2,7 @@
 // video → Save: Render encodes each one, named after it, and the cards say which file they're on.
 // Cancel part way through a Folder of videos with Only new files keeps the finished files, and
 // only those count as done: the rest are still new next time.
+import "../hidden.mjs";
 import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readdirSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";

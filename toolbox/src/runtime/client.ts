@@ -226,9 +226,10 @@ export class RuntimeClient {
     if (msg.type === "syphon-status") return void this.onSyphonStatus?.(msg.scope, msg.id, msg.text);
     if (msg.type === "live-frame") return void this.onLiveFrame?.();
     if (msg.type === "syphon-lost") {
-      // It crashed, say: start it again, but not over and over.
+      // It crashed, say: start it again (if it's still needed), but not over and over.
       const wait = Math.max(0, this.syphonAsked + 3000 - Date.now());
       setTimeout(() => {
+        if (!this.syphonOn) return void (this.syphonAsked = 0);
         this.openSyphon();
         if (this.lastSyphon) this.send({ type: "syphon", ...this.lastSyphon });
       }, wait);

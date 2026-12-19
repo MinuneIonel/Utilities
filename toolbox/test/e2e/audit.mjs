@@ -1,6 +1,7 @@
 // Checks the fixes from the November 2026 audit in the built desktop app (npm run build first):
 // job nodes marked out of date, the playhead not re-encoding, thumbnails after New then Undo,
 // AAC sound in MP4, and no unhandled errors after Cancel. On Linux run it under xvfb-run.
+import "../hidden.mjs";
 import { execFileSync, spawnSync } from "node:child_process";
 import { mkdtempSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";

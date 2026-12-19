@@ -3,6 +3,7 @@
 //   node test/e2e/encode.mjs            quick check, 2 s at 320×240
 //   node test/e2e/encode.mjs --bench    10 s at 1920×1080
 // On Linux run it under xvfb-run. Needs no browser download: it uses the app's Electron.
+import "../hidden.mjs";
 import { execFileSync, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";

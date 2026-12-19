@@ -3,6 +3,7 @@
 // (decoded and dithered once, not once per encoder), the pair must take well under the time of
 // two single renders: under 1.4x the slower encoder rendering alone.
 //   node test/e2e/fanout.mjs     (npm run build first; on Linux under xvfb-run)
+import "../hidden.mjs";
 import { execFileSync, spawnSync } from "node:child_process";
 import { mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";

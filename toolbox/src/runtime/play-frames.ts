@@ -4,10 +4,17 @@
 import { LATE_MS, nextAction, PlayClock } from "./pacing.ts";
 import type { FrameItem, FrameOptions, VideoValue } from "./types";
 
-const sleep = (ms: number, signal: AbortSignal) =>
+/** Waits, but no longer than until `signal` aborts. */
+export const sleep = (ms: number, signal: AbortSignal) =>
   new Promise<void>((resolve) => {
-    const t = setTimeout(resolve, ms);
-    signal.addEventListener("abort", () => (clearTimeout(t), resolve()), { once: true });
+    const done = () => {
+      clearTimeout(t);
+      // Taken off again: one signal can last for hours of frames.
+      signal.removeEventListener("abort", done);
+      resolve();
+    };
+    const t = setTimeout(done, ms);
+    signal.addEventListener("abort", done);
   });
 
 export interface PlayFrames {

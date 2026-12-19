@@ -1,6 +1,7 @@
 // Analyze audio check: drives the built desktop app (npm run build first) through Analyze audio
 // graphs fed a made-up song (MP3) and a video with that kind of song, and reads the saved reports.
 //   node test/e2e/analyze.mjs     (on Linux under xvfb-run)
+import "../hidden.mjs";
 import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";

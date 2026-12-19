@@ -10,6 +10,9 @@ const IDLE = 200;
 /** A still picture is announced again this often, so an app that starts listening later shows it. */
 const REPEAT = 500;
 
+/** Sources that stopped answering but are still listed: an app that crashed never takes its name off the list. */
+const dead = new Set();
+
 const links = new Set();
 const label = (s) => (s.app && s.name ? `${s.app}: ${s.name}` : s.app || s.name || "Unnamed");
 
@@ -31,16 +34,22 @@ function handle(link, m) {
   if (m.t === "out") {
     const o = outs.get(m.id);
     if (o) native.renameServer(o.server, m.name);
-    else outs.set(m.id, { server: native.createServer(m.name), last: 0 });
+    else {
+      try {
+        outs.set(m.id, { server: native.createServer(m.name), last: 0 });
+      } catch {
+        // The frames that follow are answered with an error, which its card shows.
+      }
+    }
   } else if (m.t === "frame") {
     const o = outs.get(m.id);
-    let error;
+    let error = o ? undefined : "Couldn't start a Syphon output";
     try {
       if (o && !native.publish(o.server, m.data, m.width, m.height)) error = "Syphon couldn't take this frame";
     } catch (e) {
       error = e.message;
     }
-    if (o) o.last = Date.now();
+    if (o) o.last = error ? 0 : Date.now();
     port.postMessage({ t: "sent", id: m.id, receivers: !!o && native.hasClients(o.server), error });
   } else if (m.t === "out-stop") {
     const o = outs.get(m.id);
@@ -70,7 +79,7 @@ function wake() {
 
 function tick() {
   native.pump();
-  const servers = native.servers();
+  const servers = native.servers().filter((s) => !dead.has(s.uuid));
   const listed = JSON.stringify(servers);
   const now = Date.now();
   let busy = false;
@@ -79,21 +88,28 @@ function tick() {
       link.sources = listed;
       link.port.postMessage({ t: "sources", list: servers });
     }
-    for (const o of link.outs.values()) {
+    for (const [id, o] of link.outs) {
       if (o.last && now - o.last > REPEAT) {
         native.republish(o.server);
         o.last = now;
+        // Who's watching a still can change without a new frame.
+        const receivers = native.hasClients(o.server);
+        if (receivers !== o.receivers) link.port.postMessage({ t: "watched", id, receivers: (o.receivers = receivers) });
       }
     }
     for (const [id, i] of link.ins) {
       if (i.client && !native.clientValid(i.client)) {
         native.stopClient(i.client);
         i.client = 0;
+        dead.add(i.uuid);
       }
       if (!i.client) {
         // Toolbox's own outputs are only taken when asked for by name: otherwise they'd feed themselves.
-        const s = servers.find((x) => (i.source ? label(x) === i.source : x.app !== "Toolbox"));
-        if (s) i.client = native.createClient(s.uuid);
+        const s = servers.find((x) => (i.source ? label(x) === i.source : x.app !== "Toolbox") && !dead.has(x.uuid));
+        if (s) {
+          i.client = native.createClient(s.uuid);
+          i.uuid = s.uuid;
+        }
       }
       if (i.connected !== !!i.client) {
         i.connected = !!i.client;

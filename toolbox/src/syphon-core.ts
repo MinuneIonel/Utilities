@@ -24,6 +24,8 @@ export type ToSyphon =
 export type FromSyphon =
   | { t: "sources"; list: SyphonSource[] }
   | { t: "sent"; id: string; receivers: boolean; error?: string }
+  /** A still picture's receivers came or went. */
+  | { t: "watched"; id: string; receivers: boolean }
   | { t: "in-frame"; id: string; width: number; height: number; data: ArrayBuffer }
   | { t: "in-state"; id: string; connected: boolean };
 

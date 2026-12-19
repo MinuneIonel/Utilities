@@ -1,6 +1,7 @@
 // Buttons check (npm run build first; on Linux under xvfb-run): Render, Save and "runs on Render"
 // are told apart. The top bar names the graph buttons, Render says "& save" when something saves,
 // job nodes look different and can Run without writing files, and out-of-date results show.
+import "../hidden.mjs";
 import { mkdirSync, mkdtempSync, readdirSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import os from "node:os";

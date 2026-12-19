@@ -56,7 +56,7 @@ export function TopBar(p: TopBarProps) {
           ↷
         </button>
       </div>
-      <div className="message">{p.message}</div>
+      <div className="message" title={p.message || undefined}>{p.message}</div>
       <div className="group right">
         {p.update && <UpdateButton update={p.update} busy={p.rendering || p.recording} onError={p.flash} />}
         <button className="help" onClick={p.onHelp} title="Show the tutorial again">

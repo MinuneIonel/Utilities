@@ -683,7 +683,7 @@ export async function evaluateEach(graph: Graph, opts: EvaluateOptions): Promise
         }
         const given = new Map(results);
         // Keyed by the file alone, so files that were there last time come from the cache when one is added.
-        given.set(src.id, { status: "ok", outputs: { [port]: value }, key: hash(`${src.type}#${item.id}`), renderKey: head.renderKey });
+        given.set(src.id, { status: "ok", outputs: { [port]: value }, key: hash(`${src.type}#${item.id}`), renderKey: head.renderKey, posterKey: head.posterKey });
         const r = await evaluateOnce(sub, {
           ...opts,
           ctx: { ...ctx, item: { name: item.name, index: i } },

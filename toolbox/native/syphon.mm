@@ -10,12 +10,17 @@
 #import <Syphon/SyphonServerDirectory.h>
 #import <Syphon/SyphonSubclassing.h>
 #include <map>
+#include <vector>
 #define NAPI_VERSION 8
 #include "node-api/node_api.h"
 
 static const size_t kMaxSide = 16384;
 
-@interface ToolboxSyphonServer : SyphonServerBase
+@interface ToolboxSyphonServer : SyphonServerBase {
+  std::vector<uint8_t> _scratch;
+}
+/** There is a whole frame in the surface, so it can be announced (again). */
+@property(nonatomic) BOOL hasFrame;
 @end
 @implementation ToolboxSyphonServer
 // The process publishing is a helper of Electron's; people look for "Toolbox" in their lists.
@@ -26,19 +31,24 @@ static const size_t kMaxSide = 16384;
 }
 /** Copies an RGBA picture (top row first) into the surface: BGRA, bottom row first, premultiplied. */
 - (BOOL)send:(const uint8_t *)rgba width:(size_t)w height:(size_t)h {
+  self.hasFrame = NO;
   IOSurfaceRef s = [self newSurfaceForWidth:w height:h options:nil];
   if (!s) return NO;
   BOOL ok = IOSurfaceLock(s, 0, NULL) == kIOReturnSuccess;
   if (ok) {
     vImage_Buffer from = {(void *)rgba, h, w, w * 4};
+    // Worked out beside the surface: an app reading it right now must never see a half-converted picture.
+    _scratch.resize(w * h * 4);
+    vImage_Buffer mid = {_scratch.data(), h, w, w * 4};
     vImage_Buffer to = {IOSurfaceGetBaseAddress(s), h, w, IOSurfaceGetBytesPerRow(s)};
     const uint8_t order[4] = {2, 1, 0, 3};
-    ok = vImageVerticalReflect_ARGB8888(&from, &to, kvImageNoFlags) == kvImageNoError &&
-         vImagePermuteChannels_ARGB8888(&to, &to, order, kvImageNoFlags) == kvImageNoError &&
-         vImagePremultiplyData_BGRA8888(&to, &to, kvImageNoFlags) == kvImageNoError;
+    ok = to.data && to.rowBytes >= w * 4 && vImageVerticalReflect_ARGB8888(&from, &mid, kvImageNoFlags) == kvImageNoError &&
+         vImagePermuteChannels_ARGB8888(&mid, &mid, order, kvImageNoFlags) == kvImageNoError &&
+         vImagePremultiplyData_BGRA8888(&mid, &to, kvImageNoFlags) == kvImageNoError;
     IOSurfaceUnlock(s, 0, NULL);
   }
   CFRelease(s);
+  self.hasFrame = ok;
   if (ok) [self publish];
   return ok;
 }
@@ -152,15 +162,17 @@ static napi_value republish(napi_env env, napi_callback_info info) {
   @autoreleasepool {
     Args<1> a(env, info);
     uint32_t id;
-    if (a.u32(env, 0, &id) && servers.count(id)) [servers[id] publish];
+    if (a.u32(env, 0, &id) && servers.count(id) && servers[id].hasFrame) [servers[id] publish];
     return nullptr;
   }
 }
 
 static napi_value hasClients(napi_env env, napi_callback_info info) {
-  Args<1> a(env, info);
-  uint32_t id;
-  return boolean(env, a.u32(env, 0, &id) && servers.count(id) && servers[id].hasClients);
+  @autoreleasepool {
+    Args<1> a(env, info);
+    uint32_t id;
+    return boolean(env, a.u32(env, 0, &id) && servers.count(id) && servers[id].hasClients);
+  }
 }
 
 static napi_value stopServer(napi_env env, napi_callback_info info) {
@@ -193,11 +205,18 @@ static napi_value createClient(napi_env env, napi_callback_info info) {
 }
 
 static napi_value clientValid(napi_env env, napi_callback_info info) {
-  Args<1> a(env, info);
-  uint32_t id;
-  return boolean(env, a.u32(env, 0, &id) && clients.count(id) && clients[id].client.isValid);
+  @autoreleasepool {
+    Args<1> a(env, info);
+    uint32_t id;
+    return boolean(env, a.u32(env, 0, &id) && clients.count(id) && clients[id].client.isValid);
+  }
 }
 
+static bool readable(IOSurfaceRef s) {
+  // Older Syphon apps leave the format unset; their pixels are BGRA all the same.
+  const OSType format = IOSurfaceGetPixelFormat(s);
+  return (format == kCVPixelFormatType_32BGRA || (format == 0 && IOSurfaceGetBytesPerElement(s) == 4)) && IOSurfaceGetBytesPerRow(s) >= IOSurfaceGetWidth(s) * 4;
+}
 /** The newest frame as RGBA (top row first, straight alpha), or null when there's nothing new. */
 static napi_value clientFrame(napi_env env, napi_callback_info info) {
   @autoreleasepool {
@@ -212,16 +231,16 @@ static napi_value clientFrame(napi_env env, napi_callback_info info) {
     if (!s) return none;
     size_t w = IOSurfaceGetWidth(s), h = IOSurfaceGetHeight(s);
     napi_value out = none;
-    if (w && h && w <= kMaxSide && h <= kMaxSide && IOSurfaceGetPixelFormat(s) == kCVPixelFormatType_32BGRA && IOSurfaceLock(s, kIOSurfaceLockReadOnly, NULL) == kIOReturnSuccess) {
+    if (w && h && w <= kMaxSide && h <= kMaxSide && readable(s) && IOSurfaceLock(s, kIOSurfaceLockReadOnly, NULL) == kIOReturnSuccess) {
       void *data = nullptr;
       napi_value buffer;
-      if (napi_create_arraybuffer(env, w * h * 4, &data, &buffer) == napi_ok) {
+      if (IOSurfaceGetBaseAddress(s) && napi_create_arraybuffer(env, w * h * 4, &data, &buffer) == napi_ok) {
         vImage_Buffer from = {IOSurfaceGetBaseAddress(s), h, w, IOSurfaceGetBytesPerRow(s)};
         vImage_Buffer to = {data, h, w, w * 4};
         const uint8_t order[4] = {2, 1, 0, 3};
-        vImageVerticalReflect_ARGB8888(&from, &to, kvImageNoFlags);
-        vImagePermuteChannels_ARGB8888(&to, &to, order, kvImageNoFlags);
-        vImageUnpremultiplyData_RGBA8888(&to, &to, kvImageNoFlags);
+        if (vImageVerticalReflect_ARGB8888(&from, &to, kvImageNoFlags) != kvImageNoError || vImagePermuteChannels_ARGB8888(&to, &to, order, kvImageNoFlags) != kvImageNoError ||
+            vImageUnpremultiplyData_RGBA8888(&to, &to, kvImageNoFlags) != kvImageNoError)
+          memset(data, 0, w * h * 4);
         napi_create_object(env, &out);
         napi_set_named_property(env, out, "width", number(env, (uint32_t)w));
         napi_set_named_property(env, out, "height", number(env, (uint32_t)h));

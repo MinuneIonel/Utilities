@@ -6,7 +6,7 @@ import { gridToImage } from "../nodes/ascii";
 import { setSyphonSources } from "../nodes/syphon";
 import { outputKey, sendSize, sourceLabel, upstream, type FromSyphon, type ToSyphon } from "../syphon-core";
 import { AckWindow } from "./pacing";
-import { playFrames } from "./play-frames";
+import { playFrames, sleep } from "./play-frames";
 import type { Graph, ImageValue, Value } from "./types";
 
 export interface SyphonDeps {
@@ -16,6 +16,8 @@ export interface SyphonDeps {
   drop(id: string): void;
   /** What a Syphon Out node is fed (`full`: stills at full size instead of preview size). */
   value(graph: Graph, scope: string, id: string, full: boolean): Promise<{ value?: Value; live: boolean; error?: string }>;
+  /** Whether a Syphon In node is being recorded: it's kept until that's done, even off screen. */
+  recording(id: string): boolean;
   /** Something new to preview: a frame, or other sources to choose from. */
   changed(): void;
   status(scope: string, id: string, text: string): void;
@@ -23,7 +25,20 @@ export interface SyphonDeps {
   lost(): void;
 }
 
+/** One output as the other apps see it. It lasts while its settings and what feeds it change. */
+interface Line {
+  /** What the Syphon process knows it by: never used twice, so a late answer can't reach another one. */
+  wire: string;
+  acks: AckWindow;
+  since: number;
+  frames: number;
+  size: string;
+  receivers: boolean;
+}
+
 interface Out {
+  line: Line;
+  scope: string;
   key: string;
   /** Where its video is, in seconds, so a change to the graph carries on from there. */
   t: number;
@@ -34,12 +49,6 @@ const RETRY_MS = 400;
 /** The live preview runs at most this often (ms). */
 const PREVIEW_MS = 66;
 
-const pause = (ms: number, signal: AbortSignal) =>
-  new Promise<void>((resolve) => {
-    const t = setTimeout(resolve, ms);
-    signal.addEventListener("abort", () => (clearTimeout(t), resolve()), { once: true });
-  });
-
 const bytesOf = (img: ImageValue): ArrayBuffer => {
   const { buffer, byteOffset, byteLength } = img.data;
   return (byteOffset === 0 && byteLength === buffer.byteLength ? buffer : img.data.slice().buffer) as ArrayBuffer;
@@ -48,9 +57,9 @@ const bytesOf = (img: ImageValue): ArrayBuffer => {
 export class SyphonLink {
   private port?: MessagePort;
   private outs = new Map<string, Out>();
-  private ins = new Map<string, string>();
-  private acks = new Map<string, AckWindow>();
-  private stats = new Map<string, { since: number; frames: number; size: string; receivers: boolean }>();
+  private ins = new Map<string, { wire: string; source: string }>();
+  private wires = 0;
+  private last?: { graph: Graph; scope: string };
   private lastPreview = 0;
   private previewTimer: ReturnType<typeof setTimeout> | undefined;
   private deps: SyphonDeps;
@@ -76,8 +85,6 @@ export class SyphonLink {
     for (const id of this.ins.keys()) this.deps.drop(id);
     this.outs.clear();
     this.ins.clear();
-    this.acks.clear();
-    this.stats.clear();
     const old = this.port;
     this.port = undefined;
     old?.close();
@@ -89,49 +96,58 @@ export class SyphonLink {
 
   /** Follows the graph on screen: which Syphon nodes it has, and their settings. */
   sync(graph: Graph, scope: string) {
+    this.last = { graph, scope };
     if (!this.port) return;
-    const ins = new Map(graph.nodes.filter((n) => n.type === "input.syphon").map((n) => [`${n.id}`, String(n.params.source ?? "")]));
-    for (const [id, source] of this.ins) {
-      if (ins.get(id) === source) continue;
+    const ins = new Map(graph.nodes.filter((n) => n.type === "input.syphon").map((n) => [n.id, String(n.params.source ?? "")]));
+    for (const [id, i] of this.ins) {
+      if (ins.get(id) === i.source || this.deps.recording(id)) continue;
       this.ins.delete(id);
       this.deps.drop(id);
-      this.send({ t: "in-stop", id });
+      this.send({ t: "in-stop", id: i.wire });
     }
     for (const [id, source] of ins) {
       if (this.ins.has(id)) continue;
-      this.ins.set(id, source);
-      this.send({ t: "in", id, source });
+      const wire = `i${++this.wires}`;
+      this.ins.set(id, { wire, source });
+      this.send({ t: "in", id: wire, source });
     }
 
     const wanted = graph.nodes.filter((n) => n.type === "output.syphon" && n.params.on !== false && graph.edges.some((e) => e.target === n.id));
     for (const [id, o] of this.outs) {
-      if (wanted.some((n) => n.id === id)) continue;
+      if (wanted.some((n) => n.id === id)) {
+        if (o.scope !== scope) this.deps.status(o.scope, id, "");
+        continue;
+      }
       o.abort.abort();
       this.outs.delete(id);
-      this.acks.delete(id);
-      this.stats.delete(id);
-      this.send({ t: "out-stop", id });
-      this.deps.status(scope, id, "");
+      this.send({ t: "out-stop", id: o.line.wire });
+      this.deps.status(o.scope, id, "");
     }
     for (const n of wanted) {
       const sub = upstream(graph, n.id);
       const key = `${scope}|${outputKey(sub)}`;
       const old = this.outs.get(n.id);
       if (old?.key === key) continue;
-      const name = String(n.params.name ?? "").trim() || "Toolbox";
-      this.send({ t: "out", id: n.id, name });
-      if (!old) this.acks.set(n.id, new AckWindow());
-      const next: Out = { key, t: old?.t ?? 0, abort: new AbortController() };
+      const line = old?.line ?? { wire: `o${++this.wires}`, acks: new AckWindow(), since: performance.now(), frames: 0, size: "", receivers: false };
+      this.send({ t: "out", id: line.wire, name: String(n.params.name ?? "").trim() || "Toolbox" });
+      const next: Out = { line, scope, key, t: old?.t ?? 0, abort: new AbortController() };
       this.outs.set(n.id, next);
-      void this.runOut(next, old, n.id, sub, scope, Number(n.params.max ?? 1920) || 0);
+      void this.runOut(next, old, n.id, sub, Number(n.params.max ?? 1920) || 0);
     }
   }
 
+  /** After a recording: lets go of the inputs that were only kept for it. */
+  resync() {
+    if (this.last) this.sync(this.last.graph, this.last.scope);
+  }
+
   /** Sends one output until it changes. The one before keeps sending until this has its first frame. */
-  private async runOut(o: Out, old: Out | undefined, id: string, graph: Graph, scope: string, max: number) {
+  private async runOut(o: Out, old: Out | undefined, id: string, graph: Graph, max: number) {
     const { signal } = o.abort;
-    const acks = this.acks.get(id)!;
-    const ready = () => acks.ready(signal);
+    const { line, scope } = o;
+    // Changed again before it had a frame: the one before it goes too.
+    signal.addEventListener("abort", () => old?.abort.abort(), { once: true });
+    const ready = () => line.acks.ready(signal);
     const show = async (v: Value) => {
       let img = v.kind === "grid" ? gridToImage(v) : v;
       if (img.kind !== "image") throw new Error("Only pictures can be sent");
@@ -140,13 +156,13 @@ export class SyphonLink {
       if (signal.aborted) return;
       old?.abort.abort();
       old = undefined;
-      this.send({ t: "frame", id, width, height, data: bytesOf(img) });
-      acks.sent();
-      const s = this.stats.get(id) ?? { since: performance.now(), frames: 0, size: "", receivers: false };
-      s.frames++;
-      s.size = `${width}×${height}`;
-      this.stats.set(id, s);
-      this.report(scope, id);
+      this.send({ t: "frame", id: line.wire, width, height, data: bytesOf(img) });
+      line.acks.sent();
+      line.frames++;
+      line.size = `${width}×${height}`;
+      // A still that became a video counts from here.
+      line.since ||= performance.now();
+      this.report(o, id);
     };
     while (!signal.aborted) {
       try {
@@ -177,8 +193,8 @@ export class SyphonLink {
           if (!value) throw new Error(error ?? "Nothing to send yet");
           await ready();
           await show(value);
-          this.stats.get(id)!.since = 0;
-          this.report(scope, id);
+          line.since = 0;
+          this.report(o, id);
           // The Syphon process keeps announcing it; nothing more to do until the graph changes.
           return;
         }
@@ -188,20 +204,18 @@ export class SyphonLink {
         old = undefined;
         this.deps.status(scope, id, e instanceof Error ? e.message : String(e));
       }
-      await pause(RETRY_MS, signal);
+      await sleep(RETRY_MS, signal);
     }
   }
 
-  private report(scope: string, id: string) {
-    const s = this.stats.get(id);
-    if (!s) return;
+  private report(o: Out, id: string) {
+    const { line } = o;
     const now = performance.now();
-    const still = s.since === 0;
-    if (!still && now - s.since < 1000) return;
-    const rate = still ? "still" : `${Math.round((s.frames * 1000) / (now - s.since))} fps`;
-    this.deps.status(scope, id, `Sending ${s.size} · ${rate}${s.receivers ? "" : " · no app is showing it yet"}`);
-    s.since = now;
-    s.frames = 0;
+    if (line.since && now - line.since < 1000) return;
+    const rate = line.since ? `${Math.round((line.frames * 1000) / (now - line.since))} fps` : "still";
+    this.deps.status(o.scope, id, `Sending ${line.size} · ${rate}${line.receivers ? "" : " · no app is showing it yet"}`);
+    if (line.since) line.since = now;
+    line.frames = 0;
   }
 
   private previewSoon() {
@@ -213,18 +227,30 @@ export class SyphonLink {
     }, Math.max(0, this.lastPreview + PREVIEW_MS - performance.now()));
   }
 
+  /** The node an answer is for; none if it has another source by now. */
+  private inputOf(wire: string) {
+    return [...this.ins].find(([, i]) => i.wire === wire)?.[0];
+  }
+
   private handle(m: FromSyphon) {
-    if (m.t === "sent") {
-      this.acks.get(m.id)?.acked();
-      const s = this.stats.get(m.id);
-      if (s) s.receivers = m.receivers;
+    if (m.t === "sent" || m.t === "watched") {
+      const found = [...this.outs].find(([, o]) => o.line.wire === m.id);
+      if (!found) return;
+      const [id, o] = found;
+      if (m.t === "sent") o.line.acks.acked();
+      const still = !o.line.since && o.line.receivers !== m.receivers;
+      o.line.receivers = m.receivers;
+      if (m.t === "sent" && m.error) this.deps.status(o.scope, id, m.error);
+      else if (still) this.report(o, id);
     } else if (m.t === "in-frame") {
-      if (!this.ins.has(m.id)) return;
-      this.deps.push(m.id, { kind: "image", width: m.width, height: m.height, data: new Uint8ClampedArray(m.data) }, performance.now() / 1000);
+      const id = this.inputOf(m.id);
+      if (!id) return;
+      this.deps.push(id, { kind: "image", width: m.width, height: m.height, data: new Uint8ClampedArray(m.data) }, performance.now() / 1000);
       this.send({ t: "next", id: m.id });
       this.previewSoon();
     } else if (m.t === "in-state") {
-      if (!m.connected) this.deps.drop(m.id);
+      const id = this.inputOf(m.id);
+      if (id && !m.connected) this.deps.drop(id);
       this.previewSoon();
     } else {
       setSyphonSources([...new Set(m.list.map(sourceLabel))], m.list.some((s) => s.app !== "Toolbox"));

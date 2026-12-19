@@ -17,20 +17,33 @@ export function registerSyphon(getWindow) {
     const [port] = e.ports;
     if (!port || !available || e.sender !== getWindow()?.webContents) return port?.close();
     if (!child) {
-      child = utilityProcess.fork(path.join(here, "syphon-host.js"), [addon()], { serviceName: "Toolbox Syphon" });
+      const host = utilityProcess.fork(path.join(here, "syphon-host.js"), [addon()], { serviceName: "Toolbox Syphon" });
       // The worker sees its port close, and asks for a new one if it still needs it.
-      child.on("exit", () => (child = undefined));
+      host.on("exit", () => child === host && (child = undefined));
+      child = host;
     }
-    child.postMessage(null, [port]);
+    try {
+      child.postMessage(null, [port]);
+    } catch {
+      // It just died: the worker asks again once it sees its port close.
+      child = undefined;
+      port.close();
+    }
   });
   // While live, Toolbox keeps its pace behind other windows (Resolume is usually in front) and isn't put to sleep.
-  ipcMain.on("syphon-live", (e, on) => {
-    if (e.sender !== getWindow()?.webContents) return;
-    e.sender.setBackgroundThrottling(!on);
+  const setLive = (on) => {
     if (on && awake === undefined) awake = powerSaveBlocker.start("prevent-app-suspension");
     if (!on && awake !== undefined) {
       powerSaveBlocker.stop(awake);
       awake = undefined;
     }
+  };
+  ipcMain.on("syphon-live", (e, on) => {
+    if (e.sender !== getWindow()?.webContents) return;
+    e.sender.setBackgroundThrottling(!on && process.env.TOOLBOX_HIDDEN !== "1");
+    setLive(on);
+    if (!on) return;
+    // A window that closes or reloads says nothing more; it starts over if it needs Syphon again.
+    for (const gone of ["did-start-loading", "destroyed"]) e.sender.once(gone, () => setLive(false));
   });
 }

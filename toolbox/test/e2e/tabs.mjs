@@ -4,6 +4,7 @@
 // a workflow opens in a tab of its own (or goes into this graph with Insert); a tab with changes
 // asks before closing; Open Recent and a file on the command line open tabs; and a restart brings
 // every tab back, with its unsaved changes.
+import "../hidden.mjs";
 import { mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import os from "node:os";

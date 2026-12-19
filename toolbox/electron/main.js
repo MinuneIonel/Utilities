@@ -53,6 +53,11 @@ const runArgs = isRun(process.argv) ? parseRunArgs(process.argv, process.cwd(), 
 const firstInstance = runArgs ? true : app.requestSingleInstanceLock();
 if (!firstInstance) app.quit();
 
+// TOOLBOX_HIDDEN=1: the whole app works, but its window, Dock icon and menu bar icon never show and it
+// never comes to the front. The checks in test/e2e use it, so they can run while someone works.
+const hidden = process.env.TOOLBOX_HIDDEN === "1";
+if (hidden && process.platform === "darwin") app.setActivationPolicy("accessory");
+
 /** No dialogs in a run from the command line: nobody is there to answer them. */
 function noDialogs() {
   if (runArgs) throw new Error("Toolbox can't ask anything in a run from the command line");
@@ -91,12 +96,13 @@ function createWindow() {
     height: 900,
     minWidth: 960,
     minHeight: 600,
+    show: !hidden,
     title: "Toolbox",
     backgroundColor: "#111214",
     titleBarStyle: process.platform === "darwin" ? "hiddenInset" : "default",
     // Centred in the 52 px top bar.
     trafficLightPosition: { x: 18, y: 19 },
-    webPreferences: { preload: path.join(here, "preload.cjs"), contextIsolation: true, sandbox: true },
+    webPreferences: { preload: path.join(here, "preload.cjs"), contextIsolation: true, sandbox: true, backgroundThrottling: !hidden },
   });
   win.loadURL(devUrl ?? "app://toolbox/index.html");
   // Graph files and media drops wait until the page (again, after a reload) says it's listening for them.
@@ -546,6 +552,11 @@ let opening = Promise.resolve();
 function showAndFocus() {
   if (!win && app.isReady() && !runArgs) createWindow();
   if (!win) return;
+  comeForward();
+}
+
+function comeForward() {
+  if (!win || hidden) return;
   if (win.isMinimized()) win.restore();
   win.show();
   win.focus();
@@ -589,8 +600,7 @@ function openFromOutside(p) {
   }
   opening = opening.then(async () => {
     if (!win) return void waiting.push(p);
-    if (win.isMinimized()) win.restore();
-    win.focus();
+    comeForward();
     try {
       win.webContents.send("open-file", await readGraphFile(p));
     } catch {
@@ -634,10 +644,7 @@ app.on("open-file", (e, p) => {
 
 // Windows and Linux start a second Toolbox with the file's path; it quits at once and the path arrives here.
 app.on("second-instance", (_e, argv, cwd) => {
-  if (win) {
-    if (win.isMinimized()) win.restore();
-    win.focus();
-  }
+  comeForward();
   for (const p of graphPathsIn(argv.slice(1), cwd)) openFromOutside(p);
   const media = mediaPathsIn(argv.slice(1), cwd);
   if (media.length) void openMediaFromOutside(media);
@@ -699,7 +706,7 @@ function applyDesktopPrefs() {
   } catch {
     /* shortcut may be invalid or unavailable in headless CI */
   }
-  if (prefs.showTray && !trayHandle) {
+  if (prefs.showTray && !trayHandle && !hidden) {
     const iconName = process.platform === "darwin" ? "trayTemplate.png" : "icon.png";
     trayHandle = createTray({
       iconPath: path.resolve(here, "../build", iconName),
@@ -738,7 +745,7 @@ ipcMain.on("set-recent-tools", (_e, list) => {
 
 // shell.openPath runs whatever it's given, so only files Toolbox wrote.
 ipcMain.handle("reveal", (_e, p) => {
-  if (writtenFiles().has(p)) shell.showItemInFolder(p);
+  if (writtenFiles().has(p) && !hidden) shell.showItemInFolder(p);
 });
 ipcMain.handle("open-path", async (_e, p) => {
   if (!writtenFiles().has(p)) return "Toolbox didn't write that file";

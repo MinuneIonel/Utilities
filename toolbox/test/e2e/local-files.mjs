@@ -2,6 +2,7 @@
 // Toolbox read files on this computer without asking, the files you agree to come back after a
 // restart, graphs autosaved before the check still get their files, and Open file / Show in
 // folder only work on files Toolbox wrote.
+import "../hidden.mjs";
 import { execFileSync } from "node:child_process";
 import { copyFileSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";

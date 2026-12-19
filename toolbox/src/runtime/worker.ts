@@ -174,7 +174,12 @@ class Feed implements CameraFeed {
   latest?: ImageValue;
   sound?: Promise<Blob | undefined>;
   private gotSound?: (b: Blob | undefined) => void;
-  private listeners = new Set<(f: FrameItem | null) => void>();
+  /** Who takes the frames: recordings (false) and what is only shown live (true). */
+  private listeners = new Map<(f: FrameItem | null) => void, boolean>();
+
+  get recording() {
+    return [...this.listeners.values()].includes(false);
+  }
 
   /** A new recording: with sound, encoders wait for its file after Stop. */
   expectSound(sound: boolean) {
@@ -189,11 +194,12 @@ class Feed implements CameraFeed {
   push(img: ImageValue, t: number) {
     this.latest = img;
     this.version++;
-    for (const l of this.listeners) l({ value: img, timestamp: t, duration: 1 / 30 });
+    for (const l of this.listeners.keys()) l({ value: img, timestamp: t, duration: 1 / 30 });
   }
 
-  stop() {
-    for (const l of this.listeners) l(null);
+  /** Ends the recordings; what's shown live goes on, unless the source is `gone`. */
+  stop(gone = false) {
+    for (const [l, live] of this.listeners) if (gone || !live) l(null);
     // The window sends the sound shortly after Stop; don't let a lost message hold up the files.
     const done = this.gotSound;
     if (done) setTimeout(() => done(undefined), 10_000);
@@ -211,7 +217,10 @@ class Feed implements CameraFeed {
       wake?.();
     };
     const onAbort = () => listener(null);
-    this.listeners.add(listener);
+    this.listeners.set(listener, live);
+    // Something to show right away, even if the source is standing still.
+    if (live && this.latest) listener({ value: this.latest, timestamp: performance.now() / 1000, duration: 1 / 30 });
+    if (signal?.aborted) listener(null);
     signal?.addEventListener("abort", onAbort);
     let t0: number | undefined;
     try {
@@ -388,8 +397,9 @@ self.onmessage = (e: MessageEvent<ToWorker>) => {
   } else if (msg.type === "cam-frame") {
     feedOf(msg.id).push(bitmapToImage(msg.bitmap), msg.t);
   } else if (msg.type === "cam-stop") {
+    // The feeds stay: the microphone's sound is still on its way to them.
     for (const f of cameras.values()) f.stop();
-    cameras.clear();
+    syphon.resync();
   } else if (msg.type === "cam-rec") {
     feedOf(msg.id).expectSound(msg.sound);
   } else if (msg.type === "cam-audio") {
@@ -588,10 +598,15 @@ async function playValue(s: PlaySession, v: Value, at: number) {
 const syphon = new SyphonLink({
   push: (id, img, t) => feedOf(id).push(img, t),
   drop: (id) => {
-    cameras.get(id)?.stop();
+    const feed = cameras.get(id);
+    if (!feed) return;
+    // A recording waits for the source to come back, or for Stop.
+    if (feed.recording) return void (feed.latest = undefined);
+    feed.stop(true);
     cameras.delete(id);
   },
   // Waits its turn behind a preview in progress, whose results it then finds in the cache.
+  recording: (id) => !!cameras.get(id)?.recording,
   value: (graph, scope, id, full) => {
     const mine = queue.then(() => syphonValue(graph, scope, id, full));
     queue = mine.then(
@@ -617,7 +632,9 @@ async function syphonValue(graph: Graph, scope: string, id: string, full: boolea
     results = await evaluate(graph, { ...opts, given: jobs, ctx: { mode: "render", assets, cameras, scope } });
   }
   const r = results.get(id);
-  return { value: r?.outputs.image, error: r?.error, live: graph.nodes.some((n) => REGISTRY.get(n.type)?.live) };
+  const value = r?.outputs.image;
+  // A recording made from a live input is a video like any other: only its own frames are live.
+  return { value, error: r?.error, live: value?.kind === "video" && !(value.duration > 0) && graph.nodes.some((n) => REGISTRY.get(n.type)?.live) };
 }
 
 /** Pictures in the timeline's filmstrip: enough to tell the scenes apart, few enough to decode in a moment. */

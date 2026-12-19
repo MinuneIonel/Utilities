@@ -55,7 +55,7 @@ input[type="checkbox"] { accent-color: var(--accent); }
 
 /* ------------------------------------------------------------ layout */
 
-.app { display: grid; grid-template-rows: auto auto 1fr auto; height: 100%; }
+.app { display: grid; grid-template-columns: minmax(0, 1fr); grid-template-rows: auto auto 1fr auto; height: 100%; }
 .main { display: grid; grid-template-columns: minmax(0, 1fr) 320px; min-height: 0; }
 .center { display: grid; grid-template-rows: minmax(0, 1fr) auto; min-width: 0; min-height: 0; }
 .inspector-wrap { position: relative; display: grid; min-height: 0; min-width: 0; }
@@ -69,14 +69,14 @@ input[type="checkbox"] { accent-color: var(--accent); }
   background: var(--panel);
   -webkit-app-region: drag;
 }
-.topbar button { -webkit-app-region: no-drag; }
+.topbar button { -webkit-app-region: no-drag; white-space: nowrap; }
 .mac-desktop .topbar { padding-left: 92px; }
 .brand { display: flex; align-items: center; gap: 8px; font-family: var(--mono); font-weight: 700; letter-spacing: 0.04em; }
 /* The app icon's tile sits inside a margin, so it's drawn a little larger than it looks. */
 .logo { width: 30px; height: 30px; margin: -4px -4px -4px -6px; }
-.group { display: flex; gap: 6px; align-items: center; }
+.group { display: flex; gap: 6px; align-items: center; flex-shrink: 0; }
 .group.right { margin-left: auto; }
-.message { color: var(--accent); font-size: 12px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.message { color: var(--accent); font-size: 12px; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 
 /* Open graphs, one tab each, under the top bar. */
 .tabstrip {
