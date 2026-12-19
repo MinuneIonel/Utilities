@@ -2,12 +2,13 @@
 // Render so next week's files are picked up (desktop app only). The worker lists the folders a
 // graph names before running it (refreshFolders), so the node's cache key knows what's in them.
 import { FOLDER_KINDS, folderKind, folderName, folderSummary, listingDigest, newOnly, nothingToDo, type DoneFiles, type FolderEntry, type FolderKind } from "../folder-input";
-import type { DiskMedia, EachValue, Graph, NodeDef, NodeResult, Params, PortDef, RunContext, Value } from "../runtime/types";
+import type { EachValue, Graph, NodeDef, NodeResult, Params, PortDef, RunContext, Value } from "../runtime/types";
 import { audioCodec } from "./audio";
 import { localUrl } from "./bytes";
 import { listOfImages } from "./file";
 import { folderLister, type FolderQuery } from "./native";
 import { documentOf } from "./pdf";
+import type { FolderMedia } from "./source";
 import { videoCodec, videoInput } from "./video";
 
 export const FOLDER_TYPE = "input.folder";
@@ -131,10 +132,11 @@ async function openEntry(kind: FolderKind, e: FolderEntry, ctx: RunContext, abou
     const url = localUrl(e.path);
     const probe = await fetch(url, { headers: { Range: "bytes=0-0" } });
     if (!probe.ok) throw new Error(probe.status === 404 ? `${e.name} was moved or deleted. Render again` : `Toolbox can't read ${e.name}`);
-    const media: DiskMedia = {
+    const media: FolderMedia = {
       kind: "disk",
       path: e.path,
       size: e.size,
+      mtimeMs: e.mtimeMs,
       name: e.name.split("/").pop() ?? e.name,
       type: probe.headers.get("content-type") ?? "",
       url,

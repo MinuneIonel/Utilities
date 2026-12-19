@@ -1,6 +1,7 @@
 // Simple view's rules, kept apart from React and the nodes so they can be tested on their own: what
 // a workflow's form declares, whether it fits the workflow's graph, which view a launch opens in,
 // and what a form remembers between launches (settings and folder, never files or links).
+import { withoutSecrets } from "./graph-file.ts";
 import type { ParamDef, Params } from "./runtime/types";
 
 /** What the person gives a workflow: a file, several, a folder (desktop app), a link, some text, the camera, or nothing. */
@@ -65,6 +66,7 @@ export interface FormNodeDef {
   defaults(): Params;
   visible?(key: string, params: Params): boolean;
   saves?: boolean;
+  previewParams?: string[];
 }
 
 /** Max number of `fields` on one node that can appear at the same time, using `def.visible` when present. */
@@ -148,6 +150,25 @@ export function previewNode(form: WorkflowForm, types: string[], defOf: (type: s
   return undefined;
 }
 
+/** Closing the form stops its worker, so leave a tray drop staged until the job finishes. */
+export function trayDropAction(pending: boolean, rendering: boolean, recording: boolean) {
+  if (!pending) return "none";
+  return rendering || recording ? "wait" : "show";
+}
+
+/** Preview text can be truncated. Only report success for a complete result written to the clipboard. */
+export async function copyResultText(
+  client: { copyText(nodeId: string): Promise<string> },
+  nodeId: string,
+  write: (text: string) => Promise<boolean>,
+): Promise<boolean> {
+  try {
+    return await write(await client.copyText(nodeId));
+  } catch {
+    return false;
+  }
+}
+
 /** Why the button can't run yet, in plain words, or undefined when the input is there. */
 export function inputProblem(kind: InputKind, params: Params | undefined, link = ""): string | undefined {
   const p = params ?? {};
@@ -207,7 +228,7 @@ export function readSettings(text: string | null | undefined): SimpleSettings {
     const raw = text ? JSON.parse(text) : undefined;
     if (!raw || typeof raw !== "object") return { fields: {} };
     const fields = raw.fields && typeof raw.fields === "object" && !Array.isArray(raw.fields) ? raw.fields : {};
-    const out: SimpleSettings = { fields };
+    const out: SimpleSettings = { fields: withoutSecrets(fields) };
     if (typeof raw.folder === "string" && raw.folder) out.folder = raw.folder;
     if (typeof raw.input === "string" && raw.input) out.input = raw.input;
     return out;
@@ -217,13 +238,15 @@ export function readSettings(text: string | null | undefined): SimpleSettings {
 }
 
 /** What to remember: the current value of each field. */
-export function settingsOf(form: WorkflowForm, paramsAt: (node: number) => Params | undefined, folder?: string, activeKind?: InputKind): SimpleSettings {
+export function settingsOf(form: WorkflowForm, paramsAt: (node: number) => Params | undefined, folder?: string, activeKind?: InputKind, defAt?: (node: number, key: string) => ParamDef | undefined): SimpleSettings {
   const fields: Record<string, unknown> = {};
   for (const f of form.fields) {
+    const def = defAt?.(f.node, f.param);
+    if (def?.kind === "text" && def.secret) continue;
     const v = paramsAt(f.node)?.[f.param];
     if (v !== undefined) fields[`${f.node}.${f.param}`] = v;
   }
-  const out: SimpleSettings = { fields };
+  const out: SimpleSettings = { fields: withoutSecrets(fields) };
   if (folder) out.folder = folder;
   const kind = activeKind ?? form.input.kind;
   const input = kind === "folder" ? paramsAt(form.input.node)?.folder : undefined;
@@ -241,8 +264,8 @@ export function settingsPatches(form: WorkflowForm, saved: SimpleSettings, param
     const key = `${f.node}.${f.param}`;
     if (!(key in saved.fields)) continue;
     const def = paramDef(f.node, f.param);
-    const v = saved.fields[key];
-    if (!def || !validValue(def, v)) continue;
+    const v = withoutSecrets({ [key]: saved.fields[key] })[key];
+    if (!def || (def.kind === "text" && def.secret) || !validValue(def, v)) continue;
     patches.set(f.node, { ...patches.get(f.node), [f.param]: v });
   }
   return patches;

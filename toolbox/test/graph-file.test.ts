@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { checkGraph } from "../src/graph-file.ts";
+import { checkGraph, withoutSecrets } from "../src/graph-file.ts";
 
 const defaults = (type: string) => (type === "a" || type === "b" ? { k: 1 } : undefined);
 let n = 0;
@@ -43,4 +43,18 @@ test("unknown node types and dangling or doubled wires are dropped", () => {
   assert.equal(r.graph.nodes.length, 2);
   assert.deepEqual(r.graph.edges.map((e) => e.id), ["e3"]);
   assert.match(r.notes.join(" "), /mystery/);
+});
+
+test("storage omits password fields, keeps typed text as it is, and leaves the live graph alone", () => {
+  const params = {
+    passcode: "hidden", password: "hidden", owner: "hidden", unlockPassword: "hidden",
+    nested: [{ password: "hidden", text: "Password: ask at the bar" }], label: "hello",
+  };
+  const safe = withoutSecrets(params, [{ kind: "text", key: "passcode", label: "Code", secret: true }]);
+  assert.deepEqual(safe, { nested: [{ text: "Password: ask at the bar" }], label: "hello" });
+  assert.equal(params.owner, "hidden");
+  assert.equal(params.nested[0].password, "hidden");
+  const old = JSON.stringify({ version: 1, nodes: [{ ...node("a"), params: { password: "old", owner: "old" } }], edges: [] });
+  // An older graph opens as it was; the next save leaves its password out.
+  assert.deepEqual(checkGraph(old, () => ({ password: "", owner: "" }), fresh).graph.nodes[0].params, { password: "old", owner: "old" });
 });

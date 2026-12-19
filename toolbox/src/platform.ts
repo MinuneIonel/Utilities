@@ -1,9 +1,15 @@
 // What the Electron preload script exposes. In a plain browser tab it's
 // missing, and the functions below fall back to downloads and file pickers.
+import { MAX_FIXED_BYTES } from "./custom-workflows.ts";
 import type { RunRequest, RunResult } from "./headless-plan";
-import type { Bytes } from "./runtime/types";
+import { localUrl } from "./nodes/bytes.ts";
+import type { Bytes, DiskMedia } from "./runtime/types";
 
 interface ToolboxBridge {
+  /** Syphon works here: the desktop app on a Mac. */
+  syphon?: boolean;
+  /** A graph on screen is sending or receiving: Toolbox keeps its pace behind other windows. */
+  syphonLive?(on: boolean): void;
   /** `{ fromPath }` copies a result from Toolbox's scratch folder instead of sending its bytes. */
   saveFile(name: string, data: Uint8Array | { fromPath: string }, folder?: string, opts?: SaveOptions): Promise<SaveResult | null>;
   /** Starts a file in the scratch folder, written chunk by chunk; resolves with its path. */
@@ -60,7 +66,7 @@ interface ToolboxBridge {
   /** Download progress, 0–1, or -1 while it's unpacked and checked. */
   onUpdateProgress(handler: (fraction: number) => void): void;
   /** Where a dropped or chosen file is on disk, or "" if it isn't a file on disk. */
-  pathForFile(file: File): string;
+  pathForFile(file: File | DiskMedia): string;
   /** Lets the autosaved graphs' files come back on the first launch that checks which files may be read. */
   adoptAutosave(texts: string[]): Promise<void>;
   onMenu(handler: (command: string) => void): void;
@@ -110,6 +116,8 @@ export interface SaveOptions {
   exists?: ExistsPolicy;
   /** Files this Save node wrote before: the only ones it may replace. */
   own?: string[];
+  /** This Render already wrote the requested name. */
+  usedBase?: boolean;
   /** A sub-folder of the folder to save in ("2024/beach"); it can't lead out of the folder. */
   sub?: string;
 }
@@ -137,6 +145,8 @@ export interface SaveResult {
   path: string;
   /** The file was already there and was left as it was ("Skip it"). */
   kept: boolean;
+  /** An outside edit was kept and the new file was numbered. */
+  edited?: boolean;
 }
 
 export type NativeTool = "ffmpeg" | "yt-dlp" | "sips";
@@ -159,18 +169,47 @@ export interface ToolResult {
   log: string;
 }
 
-export const bridge: ToolboxBridge | undefined = (window as unknown as { toolbox?: ToolboxBridge }).toolbox;
+const native = (globalThis as unknown as { toolbox?: ToolboxBridge }).toolbox;
+// webUtils only knows real drops. A File made from a local response has no native path.
+const reopened = new WeakMap<File | DiskMedia, string>();
+export const bridge: ToolboxBridge | undefined = native && {
+  ...native,
+  pathForFile: (file) => reopened.get(file) ?? native.pathForFile(file),
+};
 
 export const isDesktop = !!bridge;
+export const hasSyphon = !!bridge?.syphon;
 
-/** A file from an earlier session, read again from disk (desktop app only). */
-export async function reopenFile(path: string, name: string): Promise<File | null> {
+/** Graphs know the input type. For a Dock drop, use the same video extensions as the drop bar. */
+export async function reopenFile(path: string, name: string, video = /\.(mp4|m4v|mov|webm|mkv|avi)$/i.test(path)): Promise<File | DiskMedia | null> {
   if (!bridge || !path) return null;
   try {
-    const res = await fetch(`app://toolbox/@local/${encodeURIComponent(path)}`);
+    const url = localUrl(path);
+    const res = await fetch(url, video ? { headers: { Range: "bytes=0-0" } } : undefined);
     if (!res.ok) return null;
-    const blob = await res.blob();
-    return new File([blob], name || path.split(/[\\/]/).pop() || "file", { type: blob.type });
+    name ||= path.split(/[\\/]/).pop() || "file";
+    let file: File | DiskMedia;
+    if (video) {
+      // As for folder videos, the worker's video codec reads ranges from this URL.
+      const size = Number(res.headers.get("content-range")?.match(/^bytes 0-0\/(\d+)$/i)?.[1]);
+      await res.body?.cancel();
+      if (res.status !== 206 || !Number.isSafeInteger(size) || size <= 0) return null;
+      // Small secondary inputs can be pinned to a workflow, which needs a real File.
+      if (size <= MAX_FIXED_BYTES) {
+        const small = await fetch(url, { headers: { Range: `bytes=0-${size - 1}` } });
+        if (small.status !== 206) return null;
+        const blob = await small.blob();
+        if (blob.size !== size) return null;
+        file = new File([blob], name, { type: blob.type });
+      } else {
+        file = { kind: "disk", path, size, name, type: res.headers.get("content-type") ?? "", url };
+      }
+    } else {
+      const blob = await res.blob();
+      file = new File([blob], name, { type: blob.type });
+    }
+    reopened.set(file, path);
+    return file;
   } catch {
     return null; // moved or deleted since
   }

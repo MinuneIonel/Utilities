@@ -2,6 +2,8 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
   availableInputModes,
+  copyResultText,
+  trayDropAction,
   formProblems,
   inputProblem,
   previewNode,
@@ -229,4 +231,37 @@ test("SimpleHome preferences: pin, hide, and recent capped at 6", () => {
   assert.deepEqual(p.hidden, ["a"]);
   assert.deepEqual(p.pinned, []);
   assert.deepEqual(readPrefs(JSON.stringify(p)), p);
+});
+
+test("Simple settings neither remember nor restore passwords, including newly marked secret fields", () => {
+  const form = { ...compress, fields: ["password", "owner", "passcode", "text", "label"].map((param) => ({ node: 1, param })) };
+  const params = { password: "hidden", owner: "hidden", passcode: "hidden", text: "Password: see the door", label: "safe" };
+  const def = (_i: number, key: string): ParamDef => ({ kind: "text", key, label: key, secret: key === "passcode" });
+  const saved = settingsOf(form, () => params, undefined, undefined, def);
+  assert.doesNotMatch(JSON.stringify(saved), /hidden/);
+  const old = { fields: Object.fromEntries(Object.entries(params).map(([k, v]) => ["1." + k, v])) };
+  assert.deepEqual([...settingsPatches(form, old, def)], [[1, { text: "Password: see the door", label: "safe" }]]);
+  assert.equal(params.passcode, "hidden");
+});
+
+test("a tray drop waits for recording and rendering, then opens as soon as both finish", () => {
+  assert.equal(trayDropAction(false, true, true), "none");
+  assert.equal(trayDropAction(true, true, true), "wait");
+  assert.equal(trayDropAction(true, false, true), "wait");
+  assert.equal(trayDropAction(true, true, false), "wait");
+  assert.equal(trayDropAction(true, false, false), "show");
+});
+
+test("copy reads the full result by node id and reports worker and clipboard failures", async () => {
+  const full = "x".repeat(20000) + "last line";
+  const client = { copyText: async (id: string) => {
+    if (id !== "text-node") throw new Error("Missing");
+    return full;
+  } };
+  let copied = "";
+  assert.ok(await copyResultText(client, "text-node", async (s) => { copied = s; return true; }));
+  assert.equal(copied, full);
+  assert.equal(await copyResultText(client, "missing", async () => true), false);
+  assert.equal(await copyResultText(client, "text-node", async () => false), false);
+  assert.equal(await copyResultText(client, "text-node", async () => { throw new Error("Denied"); }), false);
 });

@@ -1,6 +1,7 @@
 // Open graphs (one per tab) as plain data: what's kept in localStorage, moving the single graph
 // older versions autosaved into the first tab, tab names, and whether a graph has changes its
 // file doesn't. No React or node registry here, so the tests can run it in plain Node.
+import { withoutSecrets } from "../graph-file.ts";
 import type { Graph } from "../runtime/types";
 
 export const DOCS_STORE = "toolbox.docs";
@@ -103,7 +104,7 @@ function hash(s: string): string {
 export function fingerprint(g: Pick<Graph, "nodes" | "edges">): string {
   const nodes = g.nodes.map((n) => {
     const { assetId: _a, assetIds: _b, lastSaved: _c, ...params } = n.params;
-    return [n.id, n.type, params, n.position?.x ?? 0, n.position?.y ?? 0];
+    return [n.id, n.type, withoutSecrets(params), n.position?.x ?? 0, n.position?.y ?? 0];
   });
   const edges = g.edges.map((e) => [e.id, e.source, e.sourceHandle ?? "", e.target, e.targetHandle ?? ""]);
   return hash(stable([nodes, edges]));

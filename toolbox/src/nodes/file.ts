@@ -1,6 +1,5 @@
 import type { NodeDef, RunContext, VideoValue } from "../runtime/types";
-import { decodeImage } from "./image";
-import { lastError, nativeTools, toolFile } from "./native";
+import { decodeImage } from "./image.ts";
 
 const isHeic = (b: Blob) => /^image\/hei[cf]/.test(b.type) || /\.hei[cf]$/i.test((b as File).name ?? "");
 const heicCopies = new WeakMap<Blob, Promise<Blob>>();
@@ -11,6 +10,7 @@ export function readable(blob: Blob): Promise<Blob> {
   let p = heicCopies.get(blob);
   if (!p) {
     p = (async () => {
+      const { lastError, nativeTools, toolFile } = await import("./native");
       const tools = nativeTools();
       if (!tools?.sips) throw new Error("HEIC photos (from iPhones) open in the Mac app. Elsewhere, export them as JPEG first.");
       const r = await tools.run("sips", ["-s", "format", "jpeg", "-s", "formatOptions", "92", "in.heic", "--out", "out.jpg"], { "in.heic": await toolFile(blob) });
@@ -84,8 +84,15 @@ export interface ImageItem {
  * are read one at a time as the frames are asked for, and let go once used.
  */
 export async function listOfImages(items: ImageItem[], at: unknown, ctx: RunContext, about?: string): Promise<VideoValue> {
+  async function imageOf(item: ImageItem, maxSide?: number) {
+    const origin = await item.read();
+    const image = await decodeImage(await readable(origin), maxSide);
+    image.origin = origin;
+    image.name = item.name || (origin as File).name;
+    return image;
+  }
   const i = Math.min(items.length, Math.max(1, Math.floor(Number(at) || 1))) - 1;
-  const poster = await decodeImage(await readable(await items[i].read()), ctx.mode === "preview" ? PREVIEW_MAX : Infinity);
+  const poster = await imageOf(items[i], ctx.mode === "preview" ? PREVIEW_MAX : Infinity);
   const full = poster.scale && poster.scale < 1 ? { w: Math.round(poster.width / poster.scale), h: Math.round(poster.height / poster.scale) } : { w: poster.width, h: poster.height };
   return {
     kind: "video",
@@ -100,7 +107,7 @@ export async function listOfImages(items: ImageItem[], at: unknown, ctx: RunCont
       for (let i = Math.max(0, Math.floor(opts.from ?? 0)); i < items.length; i++) {
         if (signal?.aborted) return;
         if (opts.skipTo && i < opts.skipTo()) continue;
-        yield { value: await decodeImage(await readable(await items[i].read()), opts.maxSide), timestamp: i, duration: 1, name: items[i].name };
+        yield { value: await imageOf(items[i], opts.maxSide), timestamp: i, duration: 1, name: items[i].name };
       }
     },
   };

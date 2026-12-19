@@ -1,7 +1,43 @@
 // Where Split into clips cuts, and which format a cut sound keeps. Plain data,
 // no I/O, so it is tested in Node.
 import { isAudioFormat, type AudioFormat } from "../../../audio/src/engine/formats.ts";
+import type { FrameItem } from "../runtime/types";
 import type { TimeRange } from "./ffmpeg-video";
+
+/**
+ * Hold each frame until the next one arrives. Output ticks strictly before that
+ * boundary belong to it. Allow half a millisecond for rounded container times.
+ * Raw video needs a frame per tick. Timestamped video can hold one for many ticks.
+ */
+export async function* paced(frames: AsyncIterable<FrameItem>, fps: number, constant = false): AsyncGenerator<FrameItem> {
+  let first: number | undefined;
+  let held: FrameItem | undefined;
+  let tick = 0;
+  function* until(frame: FrameItem, end: number) {
+    const stop = Math.ceil((end - 0.000501) * fps);
+    while (tick < stop) {
+      const start = tick;
+      tick = constant ? tick + 1 : stop;
+      yield { ...frame, timestamp: start / fps, duration: (tick - start) / fps };
+    }
+  }
+  for await (const frame of frames) {
+    first ??= frame.timestamp;
+    const timestamp = frame.timestamp - first;
+    if (!(fps > 0)) {
+      yield { ...frame, timestamp };
+      continue;
+    }
+    if (held) yield* until(held, timestamp);
+    held = { ...frame, timestamp };
+  }
+  if (held) yield* until(held, held.timestamp + (held.duration || 1 / fps));
+}
+
+/** GIF stores whole hundredths. Round the clock so the errors don't add up. */
+export function gifDelay(frame: FrameItem): number {
+  return 10 * (Math.round((frame.timestamp + frame.duration) * 100) - Math.round(frame.timestamp * 100));
+}
 
 /** A Save of more clips than this is almost certainly a typo in the settings. */
 export const MAX_CLIPS = 500;

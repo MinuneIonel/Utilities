@@ -28,7 +28,8 @@ export const ditherRecipe: NodeDef = {
   ],
   defaults: () => ({ recipe: builtInRecipes()[0], size: "source" }),
   kind: "frame",
-  async run(inputs, params) {
+  async run(inputs, params, ctx) {
+    const frame = ctx.frame ?? 0;
     const src = inputs.image as ImageValue;
     const recipe: Recipe = parseRecipe(params.recipe);
     // Pixel size is in full-size pixels; a downscaled preview frame needs proportionally smaller ones.
@@ -43,12 +44,12 @@ export const ditherRecipe: NodeDef = {
     const image = await preferGpu<ImageValue>(
       async (g) => {
         if (!g.dither.fits(w, h, src.width, src.height)) return undefined;
-        const out = await g.dither.render(src.data, src.width, src.height, w, h, recipe, big ? { outWidth: src.width, outHeight: src.height } : {});
+        const out = await g.dither.render(src.data, src.width, src.height, w, h, recipe, big ? { frame, outWidth: src.width, outHeight: src.height } : { frame });
         return { kind: "image", width: out.width, height: out.height, data: out.rgba, scale: outScale };
       },
       () => {
         const work = scaleImage(src, w, h, true);
-        const out = render(work.data, w, h, recipe);
+        const out = render(work.data, w, h, recipe, frame);
         return { kind: "image", width: w, height: h, data: out.rgba, scale: outScale };
       },
     );

@@ -40,12 +40,12 @@ export function useAssets({ client, setNodes, withoutHistory, graphRef, docs, la
 
   const setNodeFiles = useCallback(
     (nodeId: string, files: File[]) => {
-      const assetIds = files.map((f) => {
+      const paths = files.map((f) => bridge?.pathForFile(f) ?? "");
+      const assetIds = files.map((f, i) => {
         const id = newId("a");
-        client.addAsset(id, f, bridge?.pathForFile(f));
+        client.addAsset(id, f, paths[i]);
         return id;
       });
-      const paths = files.map((f) => bridge?.pathForFile(f) ?? "");
       setParams(nodeId, { assetIds, paths, names: files.map((f) => f.name), name: files.length === 1 ? files[0].name : `${files.length} files` });
     },
     [client, setParams],

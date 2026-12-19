@@ -51,7 +51,6 @@ function parseTiffExif(tiff: Uint8Array, report: ImageMetadataReport) {
           : (tiff[o] << 24) | (tiff[o + 1] << 16) | (tiff[o + 2] << 8) | tiff[o + 3]) >>> 0
       : 0;
   if (r16(2) !== 42) return;
-  report.hasExif = true;
 
   const TYPE_SIZE: Record<number, number> = { 1: 1, 2: 1, 3: 2, 4: 4, 5: 8, 7: 1, 9: 4, 10: 8 };
   const readIfd = (offset: number): Map<number, { type: number; count: number; dataOffset: number }> => {
@@ -90,6 +89,10 @@ function parseTiffExif(tiff: Uint8Array, report: ImageMetadataReport) {
   if (software) report.software = software;
   const orient = readNum(ifd0.get(0x0112));
   if (orient) report.orientation = orient;
+  // A single orientation tag is needed for display and contains no private data.
+  const orientationOnly = tiff.length === 26 && r32(4) === 8 && r16(8) === 1 && r16(12) === 3 &&
+    r32(14) === 1 && r16(20) === 0 && r32(22) === 0 && orient && orient <= 8;
+  if (!orientationOnly) report.hasExif = true;
 
   const exifPtr = readNum(ifd0.get(0x8769));
   if (exifPtr) {
@@ -262,6 +265,16 @@ const PNG_KEEP_CHUNKS = new Set([
   "fdAT",
 ]);
 
+/** Rebuild APP1 from scratch so no original offsets, thumbnails or padding survive. */
+function orientationBlock(value: number): Uint8Array {
+  return new Uint8Array([
+    0xff, 0xe1, 0, 34, 0x45, 0x78, 0x69, 0x66, 0, 0,
+    0x49, 0x49, 42, 0, 8, 0, 0, 0, // Little-endian TIFF, directory at byte 8
+    1, 0, 0x12, 1, 3, 0, 1, 0, 0, 0, // One entry, Orientation, one SHORT
+    value, 0, 0, 0, 0, 0, 0, 0,
+  ]);
+}
+
 /**
  * Strips EXIF, GPS, IPTC, XMP, comments, and text chunks losslessly from JPEG and PNG bytes
  * (zero recompression!). Returns `{ bytes, stripped, lossless }`.
@@ -270,6 +283,7 @@ export function stripImageMetadata(bytes: Uint8Array): { bytes: Uint8Array; stri
   // JPEG lossless segment filter
   if (bytes.length >= 4 && bytes[0] === 0xff && bytes[1] === 0xd8) {
     const out: Uint8Array[] = [bytes.subarray(0, 2)];
+    let { orientation } = inspectImageBytes(bytes);
     let pos = 2;
     let stripped = 0;
     while (pos + 2 <= bytes.length) {
@@ -303,6 +317,10 @@ export function stripImageMetadata(bytes: Uint8Array): { bytes: Uint8Array; stri
       }
       // Strip APP1 (EXIF/XMP), APP3..APP15 (IPTC, Adobe, etc.), and COM (0xFE). Keep APP0 (JFIF) and APP2 (ICC).
       const isMetadata = marker === 0xe1 || (marker >= 0xe3 && marker <= 0xef) || marker === 0xfe;
+      if (marker === 0xe1 && orientation && orientation >= 2 && orientation <= 8) {
+        out.push(orientationBlock(orientation));
+        orientation = undefined;
+      }
       if (isMetadata) stripped++;
       else out.push(bytes.subarray(markerStart, segEnd));
       pos = segEnd;

@@ -1,10 +1,11 @@
 // Model files for nodes that need one (Remove background). Each is downloaded the
 // first time it's used, checked against a pinned checksum, and kept in Toolbox's
 // folder, so after that it works offline.
-import { app, ipcMain, net } from "electron";
-import { createHash } from "node:crypto";
-import { existsSync } from "node:fs";
-import { mkdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
+import { createRequire } from "node:module";
+import { createHash, randomUUID } from "node:crypto";
+import { createWriteStream } from "node:fs";
+import { pipeline } from "node:stream/promises";
+import { mkdir, readFile, rename, rm, stat } from "node:fs/promises";
 import path from "node:path";
 
 const BASE = "https://github.com/danielgatis/rembg/releases/download/v0.0.0/";
@@ -19,65 +20,108 @@ export const MODELS = {
   "ben3-1024-fp16.onnx": { bytes: 216193551, sha256: "d7b0a2f8a95d12931a1838dd6a924003486cf59bbf73fb322f93260b1a338a87", base: BEN3 },
 };
 
-const home = (file) => path.join(app.getPath("userData"), "models", file);
-
-/** One download per file at a time, even if several nodes ask at once. */
-const pending = new Map();
-
-async function download(file, report) {
-  const spec = MODELS[file];
+/** Stream to a private file. Only a complete, verified model becomes visible to readers. */
+export async function download(file, spec, to, fetchModel, report, signal) {
   const mb = Math.round(spec.bytes / 1e6);
-  report(0, `Downloading the model (${mb} MB, once)…`);
-  const res = await net.fetch((spec.base ?? BASE) + file);
-  if (!res.ok || !res.body) throw new Error(`Couldn't download the background model (${res.status}). It's needed once; check the internet connection.`);
-  const chunks = [];
+  const label = `Downloading the model (${mb} MB, once)…`;
+  report(0, label);
+  await mkdir(path.dirname(to), { recursive: true });
+  signal.throwIfAborted();
+  const res = await fetchModel((spec.base ?? BASE) + file, { signal });
+  if (!res.ok || !res.body) throw new Error(`Couldn't download the background model (${res.status}). Check the internet connection.`);
+  const hash = createHash("sha256");
   let got = 0;
   let last = 0;
-  const reader = res.body.getReader();
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    chunks.push(value);
-    got += value.length;
-    if (got - last > 2e6) {
-      last = got;
-      report(Math.min(0.99, got / spec.bytes), `Downloading the model (${mb} MB, once)…`);
-    }
-  }
-  const bytes = Buffer.concat(chunks);
-  const sum = createHash("sha256").update(bytes).digest("hex");
-  if (sum !== spec.sha256) throw new Error("The downloaded model didn't match its checksum, so Toolbox didn't keep it. Try again.");
-  const to = home(file);
-  await mkdir(path.dirname(to), { recursive: true });
-  const part = `${to}.${process.pid}.part`;
+  const part = `${to}.${randomUUID()}.part`;
+  const output = createWriteStream(part, { flags: "wx" });
+  const closed = new Promise((resolve) => output.once("close", resolve));
   try {
-    await writeFile(part, bytes);
+    await pipeline(res.body, async function* (chunks) {
+      for await (const chunk of chunks) {
+        got += chunk.length;
+        if (got > spec.bytes) throw new Error("The downloaded model is too large. Try again.");
+        hash.update(chunk);
+        if (got - last > 2e6) {
+          last = got;
+          report(Math.min(0.99, got / spec.bytes), label);
+        }
+        yield chunk;
+      }
+    }, output, { signal });
+    if (got !== spec.bytes || hash.digest("hex") !== spec.sha256) throw new Error("The downloaded model didn't match its checksum. Try again.");
+    signal.throwIfAborted();
     await rename(part, to);
   } catch (e) {
+    // An early abort can beat the asynchronous open. Wait before removing the file.
+    output.destroy();
+    await closed;
     await rm(part, { force: true }).catch(() => undefined);
     throw e;
   }
-  return bytes;
 }
 
-async function getModel(file, report) {
-  const spec = MODELS[file];
-  if (!spec) throw new Error(`Unknown model ${file}`);
-  const to = home(file);
-  // A file of the right size was checked when it was downloaded.
-  if (existsSync(to) && (await stat(to)).size === spec.bytes) return readFile(to);
-  await rm(to, { force: true });
-  let p = pending.get(file);
-  if (!p) {
-    p = download(file, report).finally(() => pending.delete(file));
-    pending.set(file, p);
-  }
-  return p;
+/** Two workers may ask for the same model. Only the last cancellation
+ * stops the shared transfer, and a retry needn't wait for its cleanup. */
+export function modelRequests(load) {
+  const pending = new Map();
+  const calls = new Map();
+  return {
+    get(id, file, report) {
+      let job = pending.get(file);
+      if (!job) {
+        const controller = new AbortController();
+        const listeners = new Map();
+        const progress = (...args) => {
+          for (const listener of listeners.values()) listener(...args);
+        };
+        const result = Promise.resolve().then(() => load(file, progress, controller.signal)).finally(() => {
+          if (pending.get(file) === job) pending.delete(file);
+        });
+        job = { result, controller, listeners };
+        pending.set(file, job);
+      }
+      job.listeners.set(id, report);
+      return new Promise((resolve, reject) => {
+        calls.set(id, () => {
+          job.listeners.delete(id);
+          if (!job.listeners.size) {
+            pending.delete(file);
+            job.controller.abort();
+          }
+          reject(new Error("Render cancelled"));
+        });
+        job.result.then(resolve, reject);
+      }).finally(() => {
+        calls.delete(id);
+        job.listeners.delete(id);
+      });
+    },
+    cancel(id) {
+      calls.get(id)?.();
+    },
+  };
+}
+
+let requests;
+
+/** For the main process's tool-cancel handler, keyed by the worker's call id. */
+export function cancelModel(id) {
+  requests?.cancel(id);
 }
 
 export function registerModels() {
+  const { app, ipcMain, net } = createRequire(import.meta.url)("electron");
+  requests = modelRequests(async (file, report, signal) => {
+    if (typeof file !== "string" || !Object.hasOwn(MODELS, file)) throw new Error("Unknown model");
+    const spec = MODELS[file];
+    const to = path.join(app.getPath("userData"), "models", file);
+    const cached = await stat(to).catch(() => null);
+    if (cached?.size !== spec.bytes) await download(file, spec, to, (url, opts) => net.fetch(url, opts), report, signal);
+    // ONNX still needs one buffer, shared by callers and read only after verification.
+    return readFile(to, { signal });
+  });
   ipcMain.handle("model-get", (e, id, file) =>
-    getModel(file, (fraction, label) => {
+    requests.get(id, file, (fraction, label) => {
       if (!e.sender.isDestroyed()) e.sender.send("tool-progress", id, fraction, label);
     }),
   );

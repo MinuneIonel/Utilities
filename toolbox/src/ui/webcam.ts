@@ -28,6 +28,8 @@ export class Webcams {
   private cams = new Map<string, Cam>();
   /** While recording, every frame goes to the worker at full size. */
   private recording = false;
+  /** While a Syphon Out sends, every frame goes too; previews still come at their own pace. */
+  live = false;
 
   constructor(
     private client: RuntimeClient,
@@ -70,9 +72,10 @@ export class Webcams {
     const tick = () => {
       if (cam.stopped) return;
       const now = performance.now();
-      const due = this.recording || (this.client.previewIdle && now - cam.last >= PREVIEW_INTERVAL);
+      const preview = !this.recording && this.client.previewIdle && now - cam.last >= PREVIEW_INTERVAL;
+      const due = this.recording || this.live || preview;
       if (due && cam.video.videoWidth) {
-        cam.last = now;
+        if (preview) cam.last = now;
         const { videoWidth: w, videoHeight: h } = cam.video;
         const c = new OffscreenCanvas(w, h);
         const g = c.getContext("2d")!;
@@ -82,7 +85,7 @@ export class Webcams {
         }
         g.drawImage(cam.video, 0, 0, w, h);
         this.client.camFrame(cam.spec.id, c.transferToImageBitmap(), now / 1000);
-        if (!this.recording) this.client.preview(this.graph());
+        if (preview) this.client.preview(this.graph());
       }
       cam.video.requestVideoFrameCallback(tick);
     };

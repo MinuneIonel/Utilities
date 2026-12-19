@@ -1,21 +1,66 @@
 // Visual PDF page picker (for split-pdf / pdf.pages) and PDF file orderer (for merge-pdfs / input.pdfs).
 // Lazily loads pdf.js via pdf-render.ts and caches up to 40 low-resolution thumbnails in an LRU map.
-import { useEffect, useMemo, useRef, useState } from "react";
-import { isAllPagesInOrder, moveItem, parsePageList, serializePageRanges } from "../pdf-pages-math";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { appendPageRange, trimThumbnails, isAllPagesInOrder, moveItem, parsePageList, serializePageRanges } from "../pdf-pages-math";
 
 const MAX_CACHE = 40;
-const thumbCache = new Map<string, string>();
+interface Thumbnail {
+  url?: string;
+  pages?: number;
+}
+const release = (thumb: Thumbnail) => { if (thumb.url) URL.revokeObjectURL(thumb.url); };
 
-function cacheSet(key: string, url: string) {
-  if (thumbCache.has(key)) thumbCache.delete(key);
-  thumbCache.set(key, url);
-  while (thumbCache.size > MAX_CACHE) {
-    const oldest = thumbCache.keys().next().value;
-    if (!oldest) break;
-    const oldUrl = thumbCache.get(oldest);
-    thumbCache.delete(oldest);
-    if (oldUrl) URL.revokeObjectURL(oldUrl);
-  }
+/** Observe positions again after a reorder. Keep one render in flight, even during fast scrolling. */
+function useThumbnails<K>(items: K[], render: (key: K) => Promise<Thumbnail>) {
+  const grid = useRef<HTMLDivElement>(null);
+  const visible = useRef(new Set<K>());
+  const [thumbs, setThumbs] = useState(new Map<K, Thumbnail>());
+  const draw = useRef(() => {});
+
+  useEffect(() => {
+    const cache = new Map<K, Thumbnail>();
+    let cancelled = false;
+    let busy = false;
+    setThumbs(new Map());
+    draw.current = async () => {
+      if (busy || cancelled) return;
+      busy = true;
+      while (!cancelled) {
+        trimThumbnails(cache, visible.current, MAX_CACHE, release);
+        const key = [...visible.current].find((k) => !cache.has(k));
+        if (key === undefined) break;
+        // An unreadable page shouldn't prevent the other pages from appearing.
+        const thumb = await render(key).catch(() => ({}));
+        if (cancelled) return release(thumb);
+        cache.set(key, thumb);
+        trimThumbnails(cache, visible.current, MAX_CACHE, release);
+        setThumbs(new Map(cache));
+      }
+      busy = false;
+    };
+    return () => {
+      cancelled = true;
+      cache.forEach(release);
+    };
+  }, [render]);
+
+  useEffect(() => {
+    const root = grid.current;
+    visible.current = new Set();
+    if (!root || !items.length) return;
+    const shown = new Map<Element, K>();
+    const observer = new IntersectionObserver((entries) => {
+      for (const e of entries) {
+        if (e.isIntersecting) shown.set(e.target, items[Number((e.target as HTMLElement).dataset.index)]);
+        else shown.delete(e.target);
+      }
+      visible.current = new Set(shown.values());
+      draw.current();
+    }, { root });
+    for (const el of root.children) observer.observe(el);
+    return () => observer.disconnect();
+  }, [items, render]);
+  return { grid, thumbs };
 }
 
 async function imageDataToUrl(data: Uint8ClampedArray, width: number, height: number): Promise<string> {
@@ -39,7 +84,7 @@ interface SplitPickerProps {
 /** Visual thumbnail grid for picking, reordering, and rotating pages of a single PDF. */
 export function PdfPagesPicker({ file, pagesSpec, rotate, onChangePages, onChangeRotate }: SplitPickerProps) {
   const [pageCount, setPageCount] = useState(0);
-  const [thumbs, setThumbs] = useState<Record<number, string>>({});
+  const [doc, setDoc] = useState<Awaited<ReturnType<typeof import("../nodes/pdf-render").openForRender>>>();
   const [loading, setLoading] = useState(false);
   const [dragIdx, setDragIdx] = useState<number | null>(null);
   const lastClicked = useRef<number | null>(null);
@@ -47,44 +92,28 @@ export function PdfPagesPicker({ file, pagesSpec, rotate, onChangePages, onChang
   useEffect(() => {
     let cancelled = false;
     setLoading(true);
-    setThumbs({});
-    const fileKey = `${file.name}:${file.size}:${file.lastModified}`;
+    setPageCount(0);
+    setDoc(undefined);
+    lastClicked.current = null;
+    let opened: typeof doc;
     void (async () => {
       try {
-        const { openForRender, renderPage } = await import("../nodes/pdf-render");
+        const { openForRender } = await import("../nodes/pdf-render");
         const bytes = new Uint8Array(await file.arrayBuffer());
         if (cancelled) return;
-        const doc = await openForRender(bytes);
-        try {
-          if (cancelled) return;
-          const total = doc.numPages;
-          setPageCount(total);
-          const cap = Math.min(total, MAX_CACHE);
-          for (let i = 0; i < cap; i++) {
-            if (cancelled) return;
-            const k = `${fileKey}:${i}`;
-            const hit = thumbCache.get(k);
-            if (hit) {
-              setThumbs((prev) => ({ ...prev, [i + 1]: hit }));
-              continue;
-            }
-            const img = await renderPage(doc, i, (w) => Math.min(1, 140 / w));
-            if (cancelled) return;
-            const url = await imageDataToUrl(img.data, img.width, img.height);
-            cacheSet(k, url);
-            setThumbs((prev) => ({ ...prev, [i + 1]: url }));
-          }
-        } finally {
-          doc.close();
-        }
+        opened = await openForRender(bytes);
+        if (cancelled) return opened.close();
+        setDoc(opened);
+        setPageCount(opened.numPages);
       } catch {
-        /* password-protected or unreadable PDF; the node error handles messaging */
+        /* The node reports unreadable PDFs. */
       } finally {
         if (!cancelled) setLoading(false);
       }
     })();
     return () => {
       cancelled = true;
+      opened?.close();
     };
   }, [file]);
 
@@ -98,6 +127,14 @@ export function PdfPagesPicker({ file, pagesSpec, rotate, onChangePages, onChang
     return [...selected, ...rest];
   }, [pageCount, selected, selectedSet]);
 
+  const render = useCallback(async (page: number) => {
+    if (!doc) return {};
+    const { renderPage } = await import("../nodes/pdf-render");
+    const img = await renderPage(doc, page - 1, (w) => Math.min(1, 140 / w));
+    return { url: await imageDataToUrl(img.data, img.width, img.height) };
+  }, [doc]);
+  const { grid, thumbs } = useThumbnails(ordered, render);
+
   if (!pageCount && !loading) return null;
 
   const commit = (nextSelected: number[]) => {
@@ -107,11 +144,7 @@ export function PdfPagesPicker({ file, pagesSpec, rotate, onChangePages, onChang
 
   const togglePage = (page: number, shift: boolean) => {
     if (shift && lastClicked.current !== null && pageCount > 0) {
-      const a = Math.min(lastClicked.current, page);
-      const b = Math.max(lastClicked.current, page);
-      const set = new Set(selected);
-      for (let p = a; p <= b; p++) set.add(p);
-      commit(Array.from({ length: pageCount }, (_, i) => i + 1).filter((p) => set.has(p)));
+      commit(appendPageRange(selected, lastClicked.current, page));
       lastClicked.current = page;
       return;
     }
@@ -163,12 +196,13 @@ export function PdfPagesPicker({ file, pagesSpec, rotate, onChangePages, onChang
         </div>
       </div>
 
-      <div className="pdf-grid">
+      <div ref={grid} className="pdf-grid">
         {ordered.map((page, idx) => {
           const kept = selectedSet.has(page);
           return (
             <div
               key={`${page}-${idx}`}
+              data-index={idx}
               className={`pdf-thumb${kept ? " kept" : " dropped"}`}
               draggable={kept}
               onDragStart={() => setDragIdx(page)}
@@ -179,11 +213,11 @@ export function PdfPagesPicker({ file, pagesSpec, rotate, onChangePages, onChang
                 setDragIdx(null);
               }}
               onClick={(e) => togglePage(page, e.shiftKey)}
-              title={kept ? `Page ${page} (kept — click to exclude, drag to reorder)` : `Page ${page} (excluded — click to include)`}
+              title={kept ? `Page ${page} (kept, click to exclude, drag to reorder)` : `Page ${page} (excluded, click to include)`}
             >
               <div className="pdf-thumb-frame">
-                {thumbs[page] ? (
-                  <img src={thumbs[page]} alt={`Page ${page}`} style={rotDeg ? { transform: `rotate(${rotDeg}deg)` } : undefined} />
+                {thumbs.get(page)?.url ? (
+                  <img src={thumbs.get(page)?.url} alt={`Page ${page}`} style={rotDeg ? { transform: `rotate(${rotDeg}deg)` } : undefined} />
                 ) : (
                   <span className="muted">{page}</span>
                 )}
@@ -207,43 +241,18 @@ interface MergePickerProps {
 
 /** Visual drag-to-reorder strip of PDF files for Merge PDFs. */
 export function PdfMergePicker({ files, onReorder, onRemove }: MergePickerProps) {
-  const [thumbs, setThumbs] = useState<Record<string, { url?: string; pages?: number }>>({});
   const [dragIdx, setDragIdx] = useState<number | null>(null);
-
-  useEffect(() => {
-    let cancelled = false;
-    void (async () => {
-      try {
-        const { openForRender, renderPage } = await import("../nodes/pdf-render");
-        for (const f of files.slice(0, MAX_CACHE)) {
-          if (cancelled) return;
-          const k = `merge:${f.name}:${f.size}:${f.lastModified}`;
-          const hit = thumbCache.get(k);
-          if (hit) {
-            setThumbs((prev) => (prev[k] ? prev : { ...prev, [k]: { url: hit } }));
-            continue;
-          }
-          const doc = await openForRender(new Uint8Array(await f.arrayBuffer()));
-          try {
-            if (cancelled) return;
-            const pages = doc.numPages;
-            const img = await renderPage(doc, 0, (w) => Math.min(1, 140 / w));
-            if (cancelled) return;
-            const url = await imageDataToUrl(img.data, img.width, img.height);
-            cacheSet(k, url);
-            setThumbs((prev) => ({ ...prev, [k]: { url, pages } }));
-          } finally {
-            doc.close();
-          }
-        }
-      } catch {
-        /* ignore unreadable PDFs */
-      }
-    })();
-    return () => {
-      cancelled = true;
-    };
-  }, [files]);
+  const render = useCallback(async (file: File) => {
+    const { openForRender, renderPage } = await import("../nodes/pdf-render");
+    const doc = await openForRender(new Uint8Array(await file.arrayBuffer()));
+    try {
+      const img = await renderPage(doc, 0, (w) => Math.min(1, 140 / w));
+      return { pages: doc.numPages, url: await imageDataToUrl(img.data, img.width, img.height) };
+    } finally {
+      doc.close();
+    }
+  }, []);
+  const { grid, thumbs } = useThumbnails(files, render);
 
   if (!files.length) return null;
 
@@ -252,13 +261,14 @@ export function PdfMergePicker({ files, onReorder, onRemove }: MergePickerProps)
       <div className="pdf-picker-head">
         <span className="muted">Drag PDFs to change merge order</span>
       </div>
-      <div className="pdf-grid">
+      <div ref={grid} className="pdf-grid">
         {files.map((f, i) => {
           const k = `merge:${f.name}:${f.size}:${f.lastModified}`;
-          const info = thumbs[k];
+          const info = thumbs.get(f);
           return (
             <div
               key={`${k}-${i}`}
+              data-index={i}
               className="pdf-thumb kept"
               draggable
               onDragStart={() => setDragIdx(i)}

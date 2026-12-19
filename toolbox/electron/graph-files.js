@@ -60,7 +60,7 @@ export function graphPathsIn(argv, cwd) {
   return argv.filter((a) => typeof a === "string" && !a.startsWith("-") && /\.toolbox$/i.test(a)).map((a) => path.resolve(cwd, a));
 }
 
-const MEDIA_OPEN_EXT = /\.(png|jpe?g|webp|avif|gif|heic|heif|bmp|tiff?|mp4|m4v|mov|webm|mkv|avi|mp3|wav|flac|m4a|ogg|opus|aac|pdf|txt|md|csv|srt)$/i;
+const MEDIA_OPEN_EXT = /\.(png|jpe?g|webp|avif|gif|heic|heif|bmp|tiff?|mp4|m4v|mov|webm|mkv|avi|mp3|wav|flac|m4a|ogg|opus|aac|pdf|txt|md|csv|srt|toolbox-tool)$/i;
 
 /** Whether a file path opened from Finder/Explorer/Dock is a Toolbox graph file. */
 export function isGraphPath(p) {

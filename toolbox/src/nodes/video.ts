@@ -124,7 +124,7 @@ export const webcam: NodeDef = {
       duration: 0,
       fps: 30,
       poster,
-      frames: (signal) => feed.record(signal),
+      frames: (signal, opts) => feed.record(signal, opts?.live),
       soundLater: sound && (() => sound),
     };
     return { video };

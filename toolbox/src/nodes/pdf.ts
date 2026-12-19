@@ -209,8 +209,8 @@ export const pdfProtect: NodeDef = {
   inputs: [{ key: "document", label: "Document", type: "document" }],
   outputs: [{ key: "document", label: "Document", type: "document" }],
   params: [
-    { key: "password", label: "Password to open", kind: "text" },
-    { key: "owner", label: "Owner password", kind: "text" },
+    { key: "password", label: "Password to open", kind: "text", secret: true },
+    { key: "owner", label: "Owner password", kind: "text", secret: true },
     { key: "print", label: "Allow printing", kind: "toggle" },
     { key: "copy", label: "Allow copying", kind: "toggle" },
     { key: "modify", label: "Allow editing", kind: "toggle" },
@@ -219,6 +219,7 @@ export const pdfProtect: NodeDef = {
   kind: "job",
   async run(inputs, params) {
     const d = inputs.document as DocumentValue;
+    if (!params.password && !params.owner) throw new Error("Type the PDF password again.");
     const bytes = await (await engine()).protect(d.bytes, {
       userPassword: String(params.password ?? "") || undefined,
       ownerPassword: String(params.owner ?? "") || undefined,

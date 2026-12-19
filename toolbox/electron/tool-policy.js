@@ -90,6 +90,7 @@ const FFMPEG_VALUE_FLAGS = new Set([
   "-c",
   "-c:v",
   "-c:a",
+  "-compression_level",
   "-profile:v",
   "-vendor",
   "-q:v",
@@ -208,6 +209,8 @@ export function validateToolArgs(tool, args) {
         if (FFMPEG_BLOCKED_FILTERS.test(val)) throw new Error("Disallowed ffmpeg filter");
       } else if (a === "-stream_loop") {
         if (!/^-?\d{1,4}$/.test(val)) throw new Error("Disallowed ffmpeg -stream_loop value");
+      } else if (a === "-compression_level") {
+        if (!/^(?:[0-9]|1[0-2])$/.test(val)) throw new Error("Disallowed ffmpeg -compression_level value");
       }
       i += 1;
     }

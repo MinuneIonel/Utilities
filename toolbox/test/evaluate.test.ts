@@ -514,3 +514,31 @@ test("forgetting a scope drops only that graph's last renders", async () => {
   const ab = await evaluate(chain("one"), { registry, ctx: preview, cache, scope: "AB" });
   assert.equal(ab.get("c")!.status, "cached");
 });
+
+test("grabbing the playhead's frame runs again when the playhead moves; an export doesn't", async () => {
+  let at = 10;
+  let action = "still";
+  let runs = 0;
+  const image = { kind: "image" as const, width: 1, height: 1, data: new Uint8ClampedArray(4) };
+  const registry = new Map<string, NodeDef>([
+    ["v", { type: "v", title: "v", category: "input", description: "", inputs: [], outputs: [{ key: "video", label: "", type: "video" }], params: [], defaults: () => ({}), kind: "frame", previewParams: ["at"], run: async () => ({ video: { kind: "video", of: "image", width: 1, height: 1, duration: 1, fps: 1, poster: image, async *frames() {} } }) }],
+    ["q", { type: "q", title: "q", category: "video", description: "", inputs: [{ key: "video", label: "", type: "video" }], outputs: [{ key: "image", label: "", type: "image" }], params: [], defaults: () => ({}), kind: "job", usesPoster: (p) => p.action === "still", run: async () => (runs++, { image }) }],
+  ]);
+  const cache = new ResultCache();
+  const render = () =>
+    evaluate(
+      { version: 1, nodes: [{ id: "a", type: "v", params: { at }, position: { x: 0, y: 0 } }, { id: "b", type: "q", params: { action }, position: { x: 0, y: 0 } }], edges: [{ id: "e", source: "a", sourceHandle: "video", target: "b", targetHandle: "video" }] },
+      { registry, cache, ctx: { mode: "render", assets: new Map() } },
+    );
+  await render();
+  await render();
+  assert.equal(runs, 1);
+  at = 60;
+  await render();
+  assert.equal(runs, 2);
+  action = "mute";
+  await render();
+  at = 80;
+  await render();
+  assert.equal(runs, 3);
+});

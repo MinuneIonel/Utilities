@@ -2,8 +2,7 @@
 // GPU through WebGPU when there is one, otherwise on the CPU (WebAssembly). Loaded
 // with import() so the runtime only arrives once a Remove background node runs.
 import type { InferenceSession } from "onnxruntime-web";
-import { modelFetcher } from "./native";
-import { MODELS, maskFromOutput, toTensor, type ModelId, type Rgba } from "./remove-bg-core";
+import { MODELS, maskFromOutput, toTensor, type ModelId, type Rgba } from "./remove-bg-core.ts";
 
 type Ort = typeof import("onnxruntime-web/webgpu");
 
@@ -27,75 +26,69 @@ function loadOrt() {
   return ortP;
 }
 
-interface Loaded {
-  session: InferenceSession;
-  gpu: boolean;
-}
-
-const bytesCache = new Map<ModelId, Promise<Uint8Array>>();
-const sessions = new Map<string, Promise<Loaded>>();
-
 type Progress = (fraction: number, label?: string) => void;
 
-function modelBytes(id: ModelId, onProgress?: Progress): Promise<Uint8Array> {
-  let p = bytesCache.get(id);
-  if (!p) {
-    const spec = MODELS[id];
-    const fetcher = modelFetcher();
-    p = (
-      fetcher
-        ? fetcher(spec.file, onProgress)
-        : // In a browser tab: straight from the release (the browser's cache keeps it).
-          fetch((spec.base ?? MODEL_BASE) + spec.file).then(async (r) => {
-            if (!r.ok) throw new Error(`Couldn't download the background model (${r.status})`);
-            return new Uint8Array(await r.arrayBuffer());
-          })
-    ).catch((e: Error) => {
-      bytesCache.delete(id);
-      throw e;
-    });
-    bytesCache.set(id, p);
-  }
-  return p;
+async function modelBytes(id: ModelId, onProgress?: Progress, signal?: AbortSignal): Promise<Uint8Array> {
+  const spec = MODELS[id];
+  const { modelFetcher } = await import("./native");
+  const fetcher: ((file: string, progress?: Progress, signal?: AbortSignal) => Promise<Uint8Array>) | undefined = modelFetcher();
+  if (fetcher) return fetcher(spec.file, onProgress, signal);
+  const r = await fetch((spec.base ?? MODEL_BASE) + spec.file, { signal });
+  if (!r.ok) throw new Error(`Couldn't download the background model (${r.status})`);
+  return new Uint8Array(await r.arrayBuffer());
 }
 
-let gpuBroken = false;
-
-function session(id: ModelId, gpu: boolean, onProgress?: Progress): Promise<Loaded> {
-  const key = `${id}:${gpu}`;
-  let s = sessions.get(key);
-  if (!s) {
-    s = (async () => {
-      const [ort, bytes] = await Promise.all([loadOrt(), modelBytes(id, onProgress)]);
-      onProgress?.(-1, "Loading the model…");
-      const session = await ort.InferenceSession.create(bytes, {
-        executionProviders: gpu ? ["webgpu"] : ["wasm"],
-        graphOptimizationLevel: "all",
-      });
-      // Release the raw model buffer (up to 216 MB) once the session has copied/compiled it.
-      bytesCache.delete(id);
-      return { session, gpu };
-    })().catch((e: Error) => {
-      sessions.delete(key);
-      throw e;
-    });
-    sessions.set(key, s);
-  }
-  return s;
+/** Called serially. Release the old model before allocating the next one. */
+export function modelSessions<T extends { release(): Promise<void> }>() {
+  let current: { id: ModelId; gpu: boolean; session: T } | undefined;
+  const retryAt = new Map<ModelId, number>();
+  return {
+    tryGpu: (id: ModelId, now = Date.now()) => now >= (retryAt.get(id) ?? 0),
+    failed: (id: ModelId, now = Date.now()) => retryAt.set(id, now + 60_000),
+    async get(id: ModelId, gpu: boolean, create: () => Promise<T>) {
+      if (current?.id === id && current.gpu === gpu) return current.session;
+      const previous = current;
+      current = undefined;
+      await previous?.session.release().catch(() => undefined);
+      const session = await create();
+      current = { id, gpu, session };
+      return session;
+    },
+  };
 }
+
+const sessions = modelSessions<InferenceSession>();
 
 /** One image at a time: a session can't run two at once, and two big models at once would only fight for memory. */
 let chain: Promise<unknown> = Promise.resolve();
 
 /** The subject mask (model size × model size, 0–1) for `img`. */
-export function predictMask(img: Rgba, id: ModelId, onProgress?: Progress): Promise<Float32Array> {
+export function predictMask(img: Rgba, id: ModelId, onProgress?: Progress, signal?: AbortSignal): Promise<Float32Array> {
   const job = chain.then(async () => {
+    signal?.throwIfAborted();
     const spec = MODELS[id];
     const ort = await loadOrt();
     const input = toTensor(img, spec);
-    const tryGpu = !gpuBroken && typeof navigator !== "undefined" && "gpu" in navigator;
+    const tryGpu = sessions.tryGpu(id) && typeof navigator !== "undefined" && "gpu" in navigator;
+    let bytes: Uint8Array | undefined;
+    let loading = false;
     const infer = async (gpu: boolean) => {
-      const { session: s } = await session(id, gpu, onProgress);
+      const s = await sessions.get(id, gpu, async () => {
+        signal?.throwIfAborted();
+        // A failed download has nothing to do with GPU support.
+        loading = true;
+        bytes ??= await modelBytes(id, onProgress, signal);
+        loading = false;
+        signal?.throwIfAborted();
+        onProgress?.(-1, "Loading the model…");
+        const session = await ort.InferenceSession.create(bytes, {
+          executionProviders: gpu ? ["webgpu"] : ["wasm"],
+          graphOptimizationLevel: "all",
+        });
+        bytes = undefined;
+        return session;
+      });
+      signal?.throwIfAborted();
       onProgress?.(-1, gpu ? "Finding the subject (GPU)…" : "Finding the subject (CPU)…");
       const inputTensor = new ort.Tensor("float32", input, [1, 3, spec.size, spec.size]);
       let out: Record<string, { getData(): Promise<unknown>; dispose?: () => void }> | undefined;
@@ -113,12 +106,11 @@ export function predictMask(img: Rgba, id: ModelId, onProgress?: Progress): Prom
       try {
         return await infer(true);
       } catch (e) {
+        signal?.throwIfAborted();
+        if (loading) throw e;
         // No usable GPU (or a driver that rejects an operator): the CPU gives the same mask, only slower.
         console.warn("Remove background: WebGPU failed, using the CPU", e);
-        gpuBroken = true;
-        const failed = sessions.get(`${id}:true`);
-        sessions.delete(`${id}:true`);
-        void failed?.then(({ session: s }) => (s as unknown as { release?: () => Promise<void> }).release?.()).catch(() => undefined);
+        sessions.failed(id);
       }
     }
     return infer(false);

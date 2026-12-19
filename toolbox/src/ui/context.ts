@@ -16,6 +16,8 @@ export interface NodeRuntime {
   /** Text output (possibly cut short). */
   text?: string;
   fileInfo?: { name: string; bytes: number };
+  /** What a Syphon Out node is sending. */
+  live?: string;
   /** Where a Save node last wrote its file. */
   savedTo?: string;
   /** Video, audio or document summary. */

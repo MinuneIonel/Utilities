@@ -63,3 +63,27 @@ export function isAllPagesInOrder(selected: readonly number[], totalPages: numbe
   for (let i = 0; i < totalPages; i++) if (selected[i] !== i + 1) return false;
   return true;
 }
+
+/** Keep the order and any repeated pages the person already chose. */
+export function appendPageRange(selected: number[], from: number, to: number): number[] {
+  const seen = new Set(selected);
+  const next = [...selected];
+  for (let p = Math.min(from, to); p <= Math.max(from, to); p++) if (!seen.has(p)) next.push(p);
+  return next;
+}
+
+/** The map is in visibility order. Never evict a page still in the grid's viewport. */
+export function trimThumbnails<K, V>(cache: Map<K, V>, visible: Set<K>, limit: number, release: (v: V) => void) {
+  for (const key of visible) {
+    if (!cache.has(key)) continue;
+    const value = cache.get(key)!;
+    cache.delete(key);
+    cache.set(key, value);
+  }
+  for (const [key, value] of cache) {
+    if (cache.size <= limit) break;
+    if (visible.has(key)) continue;
+    cache.delete(key);
+    release(value);
+  }
+}

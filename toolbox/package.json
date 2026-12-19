@@ -1,7 +1,7 @@
 {
   "name": "toolbox",
   "private": true,
-  "version": "1.1.0",
+  "version": "1.2.0",
   "description": "Toolbox: wire the Utilities tools together as a node graph",
   "type": "module",
   "main": "electron/main.js",
@@ -10,7 +10,8 @@
     "build": "tsc --noEmit && vite build",
     "build:desktop": "tsc --noEmit && vite build --mode desktop",
     "typecheck": "tsc --noEmit",
-    "start": "vite build --mode desktop && electron .",
+    "build:native": "node native/build.mjs",
+    "start": "npm run build:native && vite build --mode desktop && electron .",
     "test": "node --experimental-strip-types --test test/*.test.ts",
     "check:gpu": "node test/gpu/run.mjs",
     "check:encode": "npm run build && node test/e2e/encode.mjs",
@@ -19,9 +20,9 @@
     "check:analyze": "npm run build && node test/e2e/analyze.mjs",
     "check:alpha": "npm run build && node test/e2e/alpha.mjs",
     "check:removebg": "npm run build && node test/e2e/removebg.mjs",
-    "dist": "tsc --noEmit && vite build --mode desktop && electron-builder --mac dmg --arm64 --publish never",
-    "dist:mac-x64": "tsc --noEmit && vite build --mode desktop && electron-builder --mac dmg --x64 --publish never",
-    "pack": "vite build --mode desktop && electron-builder --dir",
+    "dist": "npm run build:native && tsc --noEmit && vite build --mode desktop && electron-builder --mac dmg --arm64 --publish never",
+    "dist:mac-x64": "npm run build:native && tsc --noEmit && vite build --mode desktop && electron-builder --mac dmg --x64 --publish never",
+    "pack": "npm run build:native && vite build --mode desktop && electron-builder --dir",
     "dist:win": "tsc --noEmit && vite build --mode desktop && electron-builder --win nsis --x64 --publish never",
     "dist:linux": "tsc --noEmit && vite build --mode desktop && electron-builder --linux AppImage --x64 --publish never",
     "check:presets": "npm run build && node test/e2e/presets.mjs",
@@ -91,9 +92,42 @@
         "description": "Toolbox graph",
         "mimeType": "application/x-toolbox-graph",
         "role": "Editor"
+      },
+      {
+        "ext": "toolbox-tool",
+        "name": "Toolbox tool",
+        "description": "Shared Toolbox tool",
+        "mimeType": "application/x-toolbox-tool",
+        "role": "Viewer"
       }
     ],
     "mac": {
+      "fileAssociations": [
+        {
+          "ext": ["png", "jpg", "jpeg", "webp", "avif", "gif", "heic", "heif", "bmp", "tif", "tiff"],
+          "name": "Image",
+          "role": "Viewer",
+          "rank": "Alternate"
+        },
+        {
+          "ext": ["mp4", "m4v", "mov", "webm", "mkv", "avi"],
+          "name": "Video",
+          "role": "Viewer",
+          "rank": "Alternate"
+        },
+        {
+          "ext": ["mp3", "wav", "flac", "m4a", "ogg", "opus", "aac"],
+          "name": "Audio",
+          "role": "Viewer",
+          "rank": "Alternate"
+        },
+        {
+          "ext": "pdf",
+          "name": "PDF",
+          "role": "Viewer",
+          "rank": "Alternate"
+        }
+      ],
       "target": [
         {
           "target": "dmg",
@@ -113,6 +147,10 @@
         {
           "from": "../node_modules/ffmpeg-static/ffmpeg",
           "to": "ffmpeg"
+        },
+        {
+          "from": "build/native/syphon.node",
+          "to": "syphon.node"
         }
       ],
       "hardenedRuntime": false,

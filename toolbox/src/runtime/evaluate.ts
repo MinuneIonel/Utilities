@@ -200,6 +200,9 @@ function convertVideo(v: VideoValue, conv: Converter, poster: Value): VideoValue
   };
 }
 
+/** A frame's number, from its time, so the same frame always gets the same one wherever reading started. */
+const frameNumber = (f: FrameItem, fps: number) => Math.round(f.timestamp * (fps > 0 ? fps : 30));
+
 /**
  * Runs a frame node over every frame of its video inputs. The poster runs now
  * (that's the live preview); the frames run lazily, whenever something
@@ -235,7 +238,7 @@ async function mapNode(
         const steps = await Promise.all(its.map((it) => it.next()));
         if (steps.some((s) => s.done)) return;
         const items = steps.map((s) => s.value as FrameItem);
-        yield { res: await runOn(items.map((f) => f.value), { ...frameCtx, signal }), item: items[0] };
+        yield { res: await runOn(items.map((f) => f.value), { ...frameCtx, signal, frame: frameNumber(items[0], lead.fps) }), item: items[0] };
       }
     } finally {
       await Promise.all(its.map((it) => it.return?.()));
@@ -434,6 +437,7 @@ async function evaluateOnce(graph: Graph, opts: EvaluateOptions): Promise<Map<st
       const inputs: Record<string, Value | undefined> = {};
       const inputKeys: string[] = [];
       const renderInputKeys: string[] = [];
+      const posterInputKeys: string[] = [];
       const toConvert: [string, Converter, Value][] = [];
       const seqKeys: string[] = [];
       const frameConvs: Record<string, Converter | undefined> = {};
@@ -481,11 +485,16 @@ async function evaluateOnce(graph: Graph, opts: EvaluateOptions): Promise<Map<st
         const via = `:${edge.sourceHandle}${conv ? `>${port.type}` : ""}`;
         inputKeys.push(`${port.key}=${upstream.key}${via}`);
         renderInputKeys.push(`${port.key}=${upstream.renderKey ?? upstream.key}${via}`);
+        posterInputKeys.push(`${port.key}=${upstream.posterKey ?? upstream.key}${via}`);
       }
       if (missing) {
         finish(node.id, { status: "waiting", outputs: {}, error: missing });
         return;
       }
+
+      const renderCacheKey = def.cacheKey?.(node.params, { ...ctx, nodeId: node.id, mode: "render" }) ?? "";
+      // Like a render key, but it does change with the playhead: for jobs that use the frame it's on.
+      const posterKey = hash([node.type, JSON.stringify(node.params), renderCacheKey, ...posterInputKeys].join("|"));
 
       // Every result from here on says what the node found, for the inspector.
       const done = (r: NodeResult) => {
@@ -495,19 +504,19 @@ async function evaluateOnce(graph: Graph, opts: EvaluateOptions): Promise<Map<st
         } catch {
           facts = undefined;
         }
-        finish(node.id, facts ? { ...r, facts } : r);
+        finish(node.id, { ...r, posterKey, ...(facts && { facts }) });
       };
       const nodeCtxKey = { ...ctx, nodeId: node.id };
       const previewOnly = def.previewParams ?? [];
       const renderParams = previewOnly.length ? Object.fromEntries(Object.entries(node.params).filter(([k]) => !previewOnly.includes(k))) : node.params;
-      const renderKey = hash([node.type, JSON.stringify(renderParams), def.cacheKey?.(node.params, { ...nodeCtxKey, mode: "render" }) ?? "", ...renderInputKeys].join("|"));
+      const renderKey = def.usesPoster?.(node.params) ? posterKey : hash([node.type, JSON.stringify(renderParams), renderCacheKey, ...renderInputKeys].join("|"));
       // Job nodes only ever run on Render, so they are cached by what Render would make:
       // moving a playhead or picking another preview page doesn't encode the video again.
       const key =
         def.kind === "job"
           ? // One file's run of a per-file Render: keyed by that file's own chain (what it is, not what else is in its folder).
             salt
-            ? hash([node.type, JSON.stringify(renderParams), def.cacheKey?.(node.params, { ...nodeCtxKey, mode: "render" }) ?? "", ...inputKeys, salt].join("|"))
+            ? hash([node.type, JSON.stringify(renderParams), renderCacheKey, ...inputKeys, salt].join("|"))
             : renderKey
           : hash([node.type, JSON.stringify(node.params), def.cacheKey?.(node.params, nodeCtxKey) ?? "", ...inputKeys].join("|"));
 

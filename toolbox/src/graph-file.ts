@@ -1,6 +1,30 @@
 // Reading a saved graph file: everything that can be repaired is, and each repair is
 // reported, so a damaged file opens as a working graph with a note instead of dead cards.
-import type { Graph, GraphEdge, GraphNode, Params } from "./runtime/types";
+import type { Graph, GraphEdge, GraphNode, ParamDef, Params } from "./runtime/types";
+
+/** Text that looks like it holds a password. Only sharing asks: what someone typed is never changed on their own disk. */
+export function privateText(value: string): boolean {
+  const wifi = value.search(/WIFI:/i);
+  if (wifi >= 0 && /[;:]P:/i.test(value.slice(wifi))) return true;
+  return /["']?(?:password|passphrase|ownerPassword|userPassword|unlockPassword)["']?\s*[:=]|:\/\/[^/\s]+:[^/\s]+@/i.test(value);
+}
+
+/** Leaves out password settings, so they are never written to a file or kept between launches. */
+export function withoutSecrets(params: Params, defs: ParamDef[] = []): Params {
+  const clean = (key: string, value: unknown): unknown => {
+    if (/^(?:\d+\.)?(?:(?:user|owner|unlock|wifi)?password|passphrase|owner|secret|token|apiKey)$/i.test(key)) return undefined;
+    if (Array.isArray(value)) return value.map((v) => clean("", v));
+    if (value && typeof value === "object") return withoutSecrets(value as Params);
+    return value;
+  };
+  const out: Params = {};
+  for (const [k, v] of Object.entries(params)) {
+    if (defs.some((d) => d.key === k && d.kind === "text" && d.secret)) continue;
+    const safe = clean(k, v);
+    if (safe !== undefined && k !== "__proto__") out[k] = safe;
+  }
+  return out;
+}
 
 export interface CheckedGraph {
   graph: Graph;

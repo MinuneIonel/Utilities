@@ -51,6 +51,8 @@ export interface SimpleHomeProps {
   onTogglePin: (id: string) => void;
   onToggleHide: (id: string) => void;
   customIds?: ReadonlySet<string>;
+  onShareCustom?: (id: string) => void;
+  onAddCustom?: (file: File) => void;
   onEditCustom?: (id: string) => void;
   onRenameCustom?: (id: string, nextTitle: string) => void;
   onDeleteCustom?: (id: string) => void;
@@ -66,6 +68,8 @@ export function SimpleHome({
   onTogglePin,
   onToggleHide,
   customIds,
+  onShareCustom,
+  onAddCustom,
   onEditCustom,
   onRenameCustom,
   onDeleteCustom,
@@ -77,6 +81,7 @@ export function SimpleHome({
   const [customMenuId, setCustomMenuId] = useState<string | null>(null);
   const [renamingId, setRenamingId] = useState<string | null>(null);
   const [renameDraft, setRenameDraft] = useState("");
+  const toolRef = useRef<HTMLInputElement>(null);
   const fileRef = useRef<HTMLInputElement>(null);
   const dragDepth = useRef(0);
 
@@ -103,6 +108,7 @@ export function SimpleHome({
       dragDepth.current = 0;
       setDragging(false);
       const files = [...e.dataTransfer.files];
+      if (files.some((f) => /\.toolbox-tool$/i.test(f.name))) return;
       const text = files.length ? undefined : e.dataTransfer.getData("text/plain");
       const classified = classifyDrop(files, text);
       if (classified) onStagePayload(classified);
@@ -151,14 +157,14 @@ export function SimpleHome({
     window.addEventListener("dragenter", onDragEnter);
     window.addEventListener("dragover", onDragOver);
     window.addEventListener("dragleave", onDragLeave);
-    window.addEventListener("drop", onDrop);
+    window.addEventListener("drop", onDrop, true);
     window.addEventListener("paste", onPaste);
     window.addEventListener("keydown", onKeyDown);
     return () => {
       window.removeEventListener("dragenter", onDragEnter);
       window.removeEventListener("dragover", onDragOver);
       window.removeEventListener("dragleave", onDragLeave);
-      window.removeEventListener("drop", onDrop);
+      window.removeEventListener("drop", onDrop, true);
       window.removeEventListener("paste", onPaste);
       window.removeEventListener("keydown", onKeyDown);
     };
@@ -278,6 +284,12 @@ export function SimpleHome({
                     </form>
                   ) : (
                     <>
+                      {onShareCustom && (
+                        <button type="button" onClick={() => {
+                          setCustomMenuId(null);
+                          onShareCustom(w.id);
+                        }}>Share…</button>
+                      )}
                       {onEditCustom && (
                         <button
                           type="button"
@@ -338,7 +350,15 @@ export function SimpleHome({
 
   return (
     <div className="simple-home">
-      <h1>What would you like to do?</h1>
+      <div className="simple-section-head">
+        <h1>What would you like to do?</h1>
+        <button type="button" onClick={() => toolRef.current?.click()}>Add a shared tool…</button>
+        <input ref={toolRef} type="file" accept=".toolbox-tool" hidden onChange={(e) => {
+          const file = e.target.files?.[0];
+          if (file) onAddCustom?.(file);
+          e.target.value = "";
+        }} />
+      </div>
 
       <div
         className={`simple-universal-drop${dragging ? " over" : ""}${stagedPayload ? " has" : ""}`}
@@ -351,8 +371,12 @@ export function SimpleHome({
           multiple
           onChange={(e) => {
             const files = [...(e.target.files ?? [])];
-            const classified = classifyDrop(files);
-            if (classified) onStagePayload(classified);
+            const tool = files.find((f) => /\.toolbox-tool$/i.test(f.name));
+            if (tool) onAddCustom?.(tool);
+            else {
+              const classified = classifyDrop(files);
+              if (classified) onStagePayload(classified);
+            }
             e.target.value = "";
           }}
         />

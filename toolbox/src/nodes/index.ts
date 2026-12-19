@@ -8,6 +8,7 @@ import { fileInput, imagesInput } from "./file";
 import { folderInput } from "./folder";
 import { imageEncode, imageTransform } from "./media";
 import { mediaInspect, mediaStripMetadata } from "./metadata";
+import { blend } from "./blend";
 import { overlay } from "./overlay";
 import { imagePalette } from "./palette";
 import { imagesToPdf, PDF_CONVERTERS, pdfCompact, pdfInput, pdfMerge, pdfPages, pdfProtect, pdfsInput, pdfStamp, pdfToImages } from "./pdf";
@@ -15,6 +16,7 @@ import { SAVE_CONVERTERS, saveFile, saveImage } from "./save";
 import { qrCode } from "./qr";
 import { removeBackground } from "./remove-bg";
 import { splitClips } from "./split";
+import { syphonIn, syphonOut } from "./syphon";
 import { diacritics, saveText, textInput } from "./text";
 import { extractAudio, videoEncode, videoInput, videosInput, webcam } from "./video";
 import { videoMuxAudio, videoQuick } from "./video-quick";
@@ -26,6 +28,7 @@ export const NODE_DEFS: NodeDef[] = [
   videoInput,
   videosInput,
   webcam,
+  syphonIn,
   download,
   audioInput,
   audiosInput,
@@ -35,6 +38,7 @@ export const NODE_DEFS: NodeDef[] = [
   qrCode,
   imageTransform,
   overlay,
+  blend,
   imagePalette,
   mediaInspect,
   mediaStripMetadata,
@@ -63,6 +67,7 @@ export const NODE_DEFS: NodeDef[] = [
   saveImage,
   saveFile,
   saveText,
+  syphonOut,
 ];
 
 export const REGISTRY: ReadonlyMap<string, NodeDef> = new Map(NODE_DEFS.map((d) => [d.type, d]));
