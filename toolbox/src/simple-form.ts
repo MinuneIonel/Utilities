@@ -203,6 +203,7 @@ export function validValue(def: ParamDef, v: unknown): boolean {
     case "toggle":
       return typeof v === "boolean";
     case "text":
+    case "camera":
       return typeof v === "string";
     case "custom":
       return !!v && typeof v === "object";

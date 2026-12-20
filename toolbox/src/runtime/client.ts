@@ -115,8 +115,8 @@ export class RuntimeClient {
   }
 
   /** A camera closed: its last picture isn't needed any more. */
-  camGone(id: string) {
-    this.send({ type: "cam-gone", id });
+  camGone(id: string, problem?: string) {
+    this.send({ type: "cam-gone", id, problem });
   }
 
   camAudio(id: string, blob: Blob | undefined) {

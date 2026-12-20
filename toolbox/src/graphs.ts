@@ -844,6 +844,7 @@ export const WORKFLOWS: Workflow[] = [
       blurb: "Record yourself through a dither effect and save an MP4. Record starts, Stop ends.",
       fields: [
         { node: 1, param: "recipe", label: "Look" },
+        { node: 0, param: "camera", label: "Camera" },
         { node: 0, param: "sound", label: "Record sound" },
       ],
       action: "Record",

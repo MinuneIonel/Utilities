@@ -8,6 +8,7 @@ import type { NodeDef, NodeFacts, NumberParam, ParamDef, Params } from "../runti
 import { fromLog, labelParts, LOG_STOPS, pctToSeconds, pickIndex, secondsToPct, sliderRange, toLog } from "./number-scale";
 import { RuntimeContext, type ToolFlowNode } from "./context";
 import { AsciiPanel } from "./AsciiPanel";
+import { listCameras, watchCameras } from "../cameras";
 import { DitherPanel } from "./DitherPanel";
 
 /** A text box that only applies its value on Enter (or blur for multiline) — for links that start downloads. */
@@ -406,9 +407,40 @@ export function Field({ def, value, set, facts, params, fallback }: { def: Param
         </label>
       );
     }
+    case "camera":
+      return <CameraField label={def.label} value={String(value ?? "")} set={set} />;
     case "custom":
       return null;
   }
+}
+
+/** The cameras this computer has right now; a chosen one that isn't connected stays chosen, for when it comes back. */
+function CameraField({ label, value, set }: { label: string; value: string; set: (v: string) => void }) {
+  const [cameras, setCameras] = useState<string[]>();
+  useEffect(() => {
+    let gone = false;
+    const look = () => void listCameras().then((list) => !gone && setCameras(list.map((c) => c.label)));
+    look();
+    const stop = watchCameras(look);
+    return () => {
+      gone = true;
+      stop();
+    };
+  }, []);
+  return (
+    <div className="field">
+      <Top label={label} />
+      <select value={value} onChange={(e) => set(e.target.value)} aria-label={label}>
+        <option value="">Automatic</option>
+        {cameras?.map((c) => (
+          <option key={c} value={c}>
+            {c}
+          </option>
+        ))}
+        {value && !cameras?.includes(value) && <option value={value}>{cameras ? `${value} (not connected)` : value}</option>}
+      </select>
+    </div>
+  );
 }
 
 export function Inspector({ node, onParams, onForgetDone }: { node: ToolFlowNode | undefined; onParams: (id: string, patch: Params) => void; onForgetDone?: (id: string) => void }) {

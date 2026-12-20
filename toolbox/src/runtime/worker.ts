@@ -36,7 +36,8 @@ export type ToWorker =
   /** A recording is about to start on this camera, with or without sound. */
   | { type: "cam-rec"; id: string; sound: boolean }
   /** The microphone's recording, sent after Stop (none if recording it failed). */
-  | { type: "cam-gone"; id: string }
+  /** A camera closed; `problem` says why when it should have been there. */
+  | { type: "cam-gone"; id: string; problem?: string }
   | { type: "cam-audio"; id: string; blob?: Blob }
   /** Which native tools the desktop app has (none in a browser). */
   | { type: "tools"; ffmpeg: boolean; ytdlp: boolean; sips?: boolean; encoders?: string[]; hwaccels?: string[] }
@@ -173,6 +174,7 @@ export type FromWorker =
 class Feed implements CameraFeed {
   version = 0;
   latest?: ImageValue;
+  problem?: string;
   sound?: Promise<Blob | undefined>;
   private gotSound?: (b: Blob | undefined) => void;
   /** Who takes the frames: recordings (false) and what is only shown live (true). */
@@ -204,6 +206,7 @@ class Feed implements CameraFeed {
 
   push(img: ImageValue, t: number) {
     this.latest = img;
+    this.problem = undefined;
     this.version++;
     for (const l of this.listeners.keys()) l({ value: img, timestamp: t, duration: 1 / 30 });
   }
@@ -426,6 +429,11 @@ self.onmessage = (e: MessageEvent<ToWorker>) => {
     feedOf(msg.id).expectSound(msg.sound);
   } else if (msg.type === "cam-gone") {
     dropFeed(msg.id);
+    if (msg.problem) {
+      const feed = feedOf(msg.id);
+      feed.problem = msg.problem;
+      feed.version++;
+    }
   } else if (msg.type === "cam-audio") {
     cameras.get(msg.id)?.setSound(msg.blob);
   } else if (msg.type === "play") {

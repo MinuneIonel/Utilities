@@ -339,7 +339,7 @@ button.primary.rec { background: #ff5a5a; border-color: #ff5a5a; color: #fff; }
 kbd { font: 10px var(--mono); padding: 1px 4px; margin-left: 4px; border: 1px solid var(--line); border-radius: 4px; color: var(--muted); }
 .canvas-hint { position: absolute; inset: auto 0 24px; margin: 0; text-align: center; color: var(--muted); font-size: 13px; pointer-events: none; }
 .node-menu {
-  position: absolute; z-index: 20; width: 340px; max-height: min(440px, calc(100% - 16px));
+  position: absolute; z-index: 20; width: 340px; height: min(460px, calc(100% - 16px));
   display: flex; flex-direction: column;
   background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius);
   box-shadow: 0 12px 40px rgba(0, 0, 0, 0.55);
@@ -365,7 +365,8 @@ kbd { font: 10px var(--mono); padding: 1px 4px; margin-left: 4px; border: 1px so
 .node-menu-list button.insert { width: auto; flex: none; height: 22px; padding: 0 7px; font-size: 11px; color: var(--muted); opacity: 0; }
 .node-menu-list .workflow-row:hover button.insert, .node-menu-list button.active + button.insert { opacity: 1; border-color: var(--line); }
 .node-menu-list button.insert:hover { color: var(--accent); }
-.node-menu-desc { margin: 0; padding: 8px 10px; border-top: 1px solid var(--line); color: var(--muted); font-size: 12px; line-height: 1.4; }
+/* Always the same height, so the list above keeps its place while you move over it. */
+.node-menu-desc { flex: none; box-sizing: border-box; height: 120px; overflow-y: auto; margin: 0; padding: 8px 10px; border-top: 1px solid var(--line); color: var(--muted); font-size: 12px; line-height: 1.4; }
 
 /* ------------------------------------------------------------ tutorial */
 

@@ -396,6 +396,8 @@ export function exportCustomWorkflow(record: CustomWorkflowRecord, files: Embedd
   const graph = sanitizeCustomGraph(record.graph, form.input.node, defOf);
   for (const n of graph.nodes) {
     for (const key of Object.keys(n.params)) if (RESERVED.test(key)) delete n.params[key];
+    // Which camera is this computer's business (and an iPhone's name often says whose it is).
+    if (n.type === "input.webcam" && n.params.camera) n.params.camera = "";
   }
   if (!portable(graph) || !portable(form) || ![title, blurb, action].every(safeText)) {
     throw new Error("Remove local paths and private text before sharing this tool.");

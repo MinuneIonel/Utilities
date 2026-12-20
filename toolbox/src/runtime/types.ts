@@ -265,6 +265,8 @@ export type ParamDef = { advanced?: boolean } & (
   | { key: string; label: string; kind: "toggle" }
   /** A number of seconds, typed and shown as m:ss.d (it stays a number, so saved graphs keep working). */
   | { key: string; label: string; kind: "time" }
+  /** One of the computer's cameras, by name; "" is the first one (src/cameras.ts). */
+  | { key: string; label: string; kind: "camera" }
   /** Edited by a node-specific inspector panel (e.g. Dither Lab's effect stack). */
   | { key: string; label: string; kind: "custom" }
 );
@@ -298,6 +300,8 @@ export interface CameraFeed {
   /** Bumped on every new frame, so previews re-run. */
   version: number;
   latest?: ImageValue;
+  /** Why there are no frames: the chosen camera isn't connected, say. */
+  problem?: string;
   /** Frames from now until the recording stops. */
   record(signal?: AbortSignal, live?: boolean): AsyncIterable<FrameItem>;
   /** The microphone's recording, when this Render records sound; resolves after Stop. */

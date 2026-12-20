@@ -79,6 +79,8 @@ export function NodeMenu({
   });
   const [active, setActive] = useState(0);
   const ref = useRef<HTMLDivElement>(null);
+  /** The arrow keys moved the choice, so it may need scrolling to. Never for the mouse: that would scroll the list under it. */
+  const byKey = useRef(false);
   const listRef = useRef<HTMLUListElement>(null);
   const [pos, setPos] = useState({ left: x, top: y });
 
@@ -95,7 +97,15 @@ export function NodeMenu({
   // ⌥-click (or ⌥-Enter) puts a workflow into this graph instead of a new tab.
   const pick = (d: Entry, insert = false) => (d.tab === "workflow" ? onPickWorkflow?.(d.id, insert) : onPick(d.id));
 
-  useEffect(() => setActive(0), [q, category]);
+  // Scrolling moves the rows under a still pointer, which counts as a move of nothing: only real ones choose.
+  const point = (e: React.MouseEvent, i: number) => {
+    if (e.movementX || e.movementY) setActive(i);
+  };
+
+  useEffect(() => {
+    setActive(0);
+    listRef.current?.scrollTo(0, 0);
+  }, [q, category]);
   useEffect(() => {
     lastCategory = category;
   }, [category]);
@@ -112,6 +122,8 @@ export function NodeMenu({
   }, [x, y]);
 
   useEffect(() => {
+    if (!byKey.current) return;
+    byKey.current = false;
     listRef.current?.querySelector(".active")?.scrollIntoView({ block: "nearest" });
   }, [active, items]);
 
@@ -127,6 +139,7 @@ export function NodeMenu({
   const onKeyDown = (e: React.KeyboardEvent) => {
     const step = (k: number) => {
       e.preventDefault();
+      byKey.current = true;
       setActive((a) => (items.length ? (Math.min(a, items.length - 1) + k + items.length) % items.length : 0));
     };
     const tab = (k: number) => {
@@ -188,14 +201,14 @@ export function NodeMenu({
             <button
               className={d === current ? "active" : ""}
               tabIndex={-1}
-              onMouseMove={() => setActive(i)}
+              onMouseMove={(e) => point(e, i)}
               onClick={(e) => pick(d, e.altKey)}
             >
               <span>{d.title}</span>
               {q && <span className="muted">{d.tab === "workflow" ? "Workflow" : CATEGORY_LABEL[d.tab]}</span>}
             </button>
             {d.tab === "workflow" && (
-              <button className="insert" tabIndex={-1} onMouseMove={() => setActive(i)} onClick={() => pick(d, true)} title="Add it to this graph instead of a new tab (⌥-click)">
+              <button className="insert" tabIndex={-1} onMouseMove={(e) => point(e, i)} onClick={() => pick(d, true)} title="Add it to this graph instead of a new tab (⌥-click)">
                 Insert
               </button>
             )}
@@ -203,8 +216,9 @@ export function NodeMenu({
         ))}
         {!items.length && <li className="node-menu-empty muted">Nothing matches “{query}”</li>}
       </ul>
+      {!current && <p className="node-menu-desc" />}
       {current && (
-        <p className="node-menu-desc">
+        <p className="node-menu-desc" key={`${current.tab}:${current.id}`}>
           {current.description}
           {current.tab === "workflow" && <span className="muted"> Opens in a new tab.</span>}
         </p>

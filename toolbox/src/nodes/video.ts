@@ -86,10 +86,11 @@ export const webcam: NodeDef = {
   type: "input.webcam",
   title: "Webcam",
   category: "input",
-  description: "Your camera, live. Render records until you press Stop, running every frame through the nodes after it. Encode video adds the microphone's sound.",
+  description: "A camera, live: the Mac's own, a USB one, or your iPhone. Render records until you press Stop, running every frame through the nodes after it. Encode video adds the microphone's sound.",
   inputs: [],
   outputs: [{ key: "video", label: "Video", type: "video" }],
   params: [
+    { key: "camera", label: "Camera", kind: "camera" },
     {
       key: "resolution",
       label: "Resolution",
@@ -103,7 +104,7 @@ export const webcam: NodeDef = {
     { key: "mirror", label: "Mirror", kind: "toggle" },
     { key: "sound", label: "Record sound", kind: "toggle" },
   ],
-  defaults: () => ({ resolution: "1280x720", mirror: true, sound: true }),
+  defaults: () => ({ camera: "", resolution: "1280x720", mirror: true, sound: true }),
   kind: "frame",
   live: true,
   // Each new camera frame is a new input.
@@ -111,7 +112,7 @@ export const webcam: NodeDef = {
   async run(_inputs, _params, ctx) {
     const feed = ctx.cameras?.get(ctx.nodeId ?? "");
     const latest = feed?.latest;
-    if (!feed || !latest) throw new Error("Waiting for the camera…");
+    if (!feed || !latest) throw new Error(feed?.problem ?? "Waiting for the camera…");
     const sound = ctx.mode === "render" ? feed.sound : undefined;
     const s = Math.min(1, PREVIEW_MAX / Math.max(latest.width, latest.height));
     const poster =

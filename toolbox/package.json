@@ -41,6 +41,7 @@
     "check:folder-files": "npm run build && node test/e2e/folder-files.mjs",
     "check:batch-videos": "npm run build && node test/e2e/batch-videos.mjs",
     "check:inspector": "npm run build && node test/e2e/inspector.mjs",
+    "check:camera": "npm run build && node test/e2e/camera.mjs",
     "check:syphon": "npm run build:native && npm run build && node test/e2e/syphon.mjs",
     "check:all": "npm run build && node test/e2e/run-all.mjs"
   },
@@ -141,6 +142,7 @@
       "icon": "build/icon.icns",
       "identity": "-",
       "extendInfo": {
+        "NSCameraUseContinuityCameraDeviceType": true,
         "NSCameraUsageDescription": "Webcam nodes use the camera to preview and record.",
         "NSMicrophoneUsageDescription": "Webcam nodes record the microphone's sound with the video."
       },
