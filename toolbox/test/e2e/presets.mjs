@@ -1,5 +1,6 @@
 // Undo and presets check: drives the built desktop app (npm run build first).
 //   node test/e2e/presets.mjs     (on Linux under xvfb-run)
+import "../hidden.mjs";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import os from "node:os";

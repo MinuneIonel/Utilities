@@ -2,6 +2,7 @@
 // Remove background graphs and looks at the PNGs Save wrote. The first run downloads the
 // model into Toolbox's folder, so it needs the internet once.
 //   node test/e2e/removebg.mjs     (on Linux under xvfb-run)
+import "../hidden.mjs";
 import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";

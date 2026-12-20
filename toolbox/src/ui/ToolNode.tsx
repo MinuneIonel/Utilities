@@ -31,6 +31,7 @@ const kb = (n: number) => (n < 1024 * 1024 ? `${Math.max(1, Math.round(n / 1024)
 
 function statusLine(rt: NodeRuntime | undefined): string {
   if (!rt) return "";
+  if (rt.live) return rt.live;
   if (rt.status === "running") {
     const pct = rt.progress !== undefined && rt.progress >= 0 ? ` ${Math.round(rt.progress * 100)}%` : "";
     return `${rt.progressLabel ?? "Running…"}${pct}`;

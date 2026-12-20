@@ -5,6 +5,7 @@
 // files the ones done before aren't even read; Forget what was done counts them as new again.
 // A Save sub-folder can't lead out of its folder. Simple view's "Compress a folder of photos"
 // does the same from a form, and only the new photos the second time.
+import "../hidden.mjs";
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";

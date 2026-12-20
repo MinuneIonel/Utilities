@@ -2,6 +2,7 @@
 // to the middle of the strip makes Render write a ~2 s video; double-clicking twice on a Split node's
 // strip makes three clips; a selected cut goes with Delete (and the node stays); a time box takes 1:05.5.
 //   node test/e2e/timeline.mjs     (npm run build first; on Linux under xvfb-run)
+import "../hidden.mjs";
 import { execFileSync, spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";

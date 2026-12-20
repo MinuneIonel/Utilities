@@ -101,6 +101,7 @@ function applyInput(node: GraphNode, input: RunInput, label: string, defaults: P
  * nodes without a folder. Throws a RunError for anything that can't run without the window.
  */
 export function prepareRun(graph: Graph, req: Pick<RunRequest, "sets" | "inputs" | "out">, info: (type: string) => NodeInfo | undefined): Graph {
+  if (graph.nodes.some((n) => n.type === "input.syphon")) throw new RunError("A Syphon In graph needs the window", 1);
   if (graph.nodes.some((n) => n.type === "input.webcam")) throw new RunError("A webcam graph needs the window", 1);
   const nodes = new Map(graph.nodes.map((n) => [n.id, { ...n, params: { ...n.params } }]));
   const label = (id: string) => nodeLabel(graph, id, info);
@@ -145,4 +146,84 @@ export function progressStep(fraction: number, lastShown: number | undefined): n
   if (fraction < 0) return lastShown === undefined ? -1 : undefined;
   const pct = Math.min(100, Math.floor(fraction * 100));
   return lastShown === undefined || pct >= lastShown + 10 || (pct === 100 && lastShown < 100) ? pct : undefined;
+}
+
+/** One Render shares its used paths across Save nodes. Consume earlier paths in batch order,
+ * even when a write fails or an edited file has to be kept. Main still checks ownership. */
+export function saveBatch(folder: string | undefined, previous: unknown, used: Set<string>) {
+  const clean = (p: string) => p.replace(/\\/g, "/").replace(/\/+$/, "");
+  const remaining = new Set<string>(Array.isArray(previous) ? previous.filter((p) => typeof p === "string") : []);
+  return (name: string) => {
+    const base = `${clean(folder ?? "")}/${name}`;
+    const own: string[] = [];
+    for (const p of remaining) {
+      const path = clean(p);
+      if (path !== base && path.replace(/ \(\d+\)(?=\.[^./]+$|$)/, "") !== base) continue;
+      remaining.delete(p);
+      if (used.has(path)) continue;
+      own.push(p);
+      break;
+    }
+    return { own, usedBase: used.has(base) };
+  };
+}
+
+type Output = { nodeId: string; name: string };
+type FolderRun = { nodeId: string; done: Record<string, number> };
+
+/** A source is done only when every Save downstream finished its part. A missing Save
+ * result (including a cancelled folder picker) leaves that branch pending. */
+export function completedFolders(
+  graph: Graph,
+  result: { folders?: FolderRun[]; files: Output[] },
+  saved: Set<Output>,
+  isSave: (type: string) => boolean,
+): FolderRun[] {
+  const completed: FolderRun[] = [];
+  for (const { nodeId, done } of result.folders ?? []) {
+    const downstream = new Set([nodeId]);
+    for (const id of downstream) for (const edge of graph.edges) if (edge.source === id) downstream.add(edge.target);
+    const saves = graph.nodes.filter((n) => downstream.has(n.id) && isSave(n.type));
+    if (!saves.length) continue;
+    const source = graph.nodes.find((n) => n.id === nodeId)!;
+    const paths = Object.keys(done);
+    const pending = new Set<string>();
+    const root = String(source.params.folder ?? "").replace(/\\/g, "/").replace(/\/+$/, "");
+    const stems = paths.map((p) => p.replace(/\\/g, "/").slice(root.length + 1).replace(/\.[^./]+$/, ""));
+    for (const node of saves) {
+      const files = result.files.filter((f) => f.nodeId === node.id);
+      if (!files.length) {
+        paths.forEach((p) => pending.add(p));
+        break;
+      }
+      for (const [i, file] of files.entries()) {
+        if (saved.has(file)) continue;
+        // Image lists keep their order even with a custom output name. Whole files
+        // can produce several clips, each prefixed with the source stem.
+        if (!source.params.kind || source.params.kind === "images") {
+          if (files.length === paths.length) pending.add(paths[i]);
+          else paths.forEach((p) => pending.add(p)); // One output can combine several images.
+          continue;
+        }
+        const stem = file.name.replace(/\.[^./]+$/, "");
+        const matches = paths.filter((_, j) => stem === stems[j] || stem.startsWith(stems[j] + "-"));
+        // A custom name can hide the source. Never mark a guess as done.
+        if (node.params.name && files.length === paths.length) pending.add(paths[i]);
+        else for (const p of matches.length ? matches : paths) pending.add(p);
+      }
+    }
+    const ready = paths.filter((p) => !pending.has(p));
+    if (ready.length) completed.push({ nodeId, done: Object.fromEntries(ready.map((p) => [p, done[p]])) });
+  }
+  return completed;
+}
+
+/** Why a run emitted no files. Ignore waiting nodes that don't feed a connected Save. */
+export function emptyRun(graph: Graph, waiting: Map<string, string>, isSave: (type: string) => boolean) {
+  const sources = new Set(graph.nodes.filter((n) => isSave(n.type) && graph.edges.some((e) => e.target === n.id)).map((n) => n.id));
+  if (!sources.size) return { error: "Connect a node to Save to write files." };
+  for (const id of sources) for (const edge of graph.edges) if (edge.target === id) sources.add(edge.source);
+  const reasons = [...waiting].filter(([id]) => sources.has(id)).map(([, message]) => message);
+  const nothingNew = reasons.find((message) => message.startsWith("Nothing new in "));
+  return nothingNew ? { notice: nothingNew } : { error: reasons[0] || "Save received no files." };
 }

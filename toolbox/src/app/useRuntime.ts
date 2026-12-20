@@ -70,6 +70,7 @@ export function useRuntime(nodes: ToolFlowNode[], edges: Edge[], flash: Flash, s
             info: u.info ?? (u.status === "running" ? old?.info : undefined),
             // Kept while it runs again, so pickers and sliders don't jump.
             facts: u.facts ?? (u.status === "running" ? old?.facts : undefined),
+            live: old?.live,
             savedTo: u.mode === "preview" && u.status === "cached" ? old?.savedTo : undefined,
           },
         };
@@ -89,6 +90,7 @@ export function useRuntime(nodes: ToolFlowNode[], edges: Edge[], flash: Flash, s
   flashRef.current = flash;
   const client = useMemo(() => new RuntimeClient(onUpdate, onProgress, (error) => flashRef.current(error)), [onUpdate, onProgress]);
   client.scope = scope;
+  client.onSyphonStatus = (s, id, text) => setRuntimeOf(s)((prev) => ({ ...prev, [id]: { ...(prev[id] ?? { status: "waiting" as const }), live: text || undefined } }));
 
   // A closed tab's pictures are let go, here and in the worker.
   const known = useRef(openIds);
@@ -132,11 +134,19 @@ export function useRuntime(nodes: ToolFlowNode[], edges: Edge[], flash: Flash, s
       .filter((n) => n.type === "input.webcam")
       .map((n): CamSpec => {
         const [w, h] = String(n.params.resolution || "1280x720").split("x").map(Number);
-        return { id: n.id, width: w || 1280, height: h || 720, mirror: n.params.mirror !== false, sound: n.params.sound !== false };
+        return { id: n.id, camera: String(n.params.camera ?? ""), width: w || 1280, height: h || 720, mirror: n.params.mirror !== false, sound: n.params.sound !== false, mic: n.params.sound !== false ? String(n.params.mic ?? "") : "" };
       }),
   );
   useEffect(() => webcams.sync(active ? JSON.parse(camKey) : []), [active, camKey, webcams]);
   useEffect(() => () => webcams.closeAll(), [webcams]);
+
+  // Syphon follows the graph on screen too. A camera that's being sent gives every frame, not just previews.
+  useEffect(() => {
+    const g = graphRef.current;
+    client.syphon(active ? g : { ...g, nodes: [], edges: [] }, scope);
+    webcams.live = active && g.nodes.some((n) => n.type === "output.syphon" && n.params.on !== false);
+    client.onLiveFrame = () => active && client.previewIdle && client.preview(graphRef.current);
+  }, [active, runKey, scope, client, webcams]);
 
   // Moving to another tab previews its graph; unchanged results come from the worker's cache.
   useEffect(() => {

@@ -7,7 +7,7 @@ import type { DroppedPayload } from "../drop-match";
 import { workflowsFor, type Workflow } from "../graphs";
 import { bridge, copyKindForName, copyOutputItem, isDesktop, type DesktopPrefs } from "../platform";
 import type { Graph } from "../runtime/types";
-import { PREFS_STORE, readPrefs, recordRecent, toggleHide, togglePin, type SimplePrefs, type ViewMode } from "../simple-form";
+import { PREFS_STORE, readPrefs, recordRecent, toggleHide, togglePin, trayDropAction, type SimplePrefs, type ViewMode } from "../simple-form";
 import { ModeSwitch } from "./ModeSwitch";
 import { SimpleForm } from "./SimpleForm";
 import { SimpleHome } from "./SimpleHome";
@@ -17,9 +17,11 @@ interface SimpleViewProps {
   active: boolean;
   onMode: (m: ViewMode) => void;
   /** Shows the form's graph in Graph view, with the files it was given. */
-  openAsGraph: (graph: Graph, files: GivenFile[], title: string) => void;
+  openAsGraph: (graph: Graph, files: GivenFile[], title: string, customId?: string) => void;
   /** Optional extra user-pinned custom workflows (Phase 4). */
   customWorkflows?: Workflow[];
+  onShareCustom?: (id: string) => void;
+  onAddCustom?: (file: File) => void;
   onEditCustom?: (id: string) => void;
   onRenameCustom?: (id: string, nextTitle: string) => void;
   onDeleteCustom?: (id: string) => void;
@@ -52,6 +54,8 @@ export function SimpleView({
   onMode,
   openAsGraph,
   customWorkflows = [],
+  onShareCustom,
+  onAddCustom,
   onEditCustom,
   onRenameCustom,
   onDeleteCustom,
@@ -104,14 +108,14 @@ export function SimpleView({
 
   const s = useSimple(flash, active, allWorkflows, onOpened);
 
-  // If external OS media arrives while a tool form is open, return to Simple Home so matching tools appear.
+  const dropAction = trayDropAction(!!externalPayload && !!s.workflow, s.rendering, s.recording);
   useEffect(() => {
-    if (externalPayload && s.workflow) s.close();
-  }, [externalPayload, s]);
+    if (dropAction === "show") s.close();
+  }, [dropAction, s.close]);
 
   // Open a specific workflow when chosen from the system tray's Recent tools menu.
   useEffect(() => {
-    if (!externalOpenToolId) return;
+    if (!externalOpenToolId || s.rendering || s.recording) return;
     s.open(externalOpenToolId);
     onClearExternalOpenToolId?.();
   }, [externalOpenToolId, onClearExternalOpenToolId, s]);
@@ -184,7 +188,7 @@ export function SimpleView({
           <img className="logo" src={logoUrl} alt="" /> TOOLBOX
         </div>
         <ModeSwitch mode="simple" onMode={onMode} />
-        <div className="message">{s.workflow ? "" : message}</div>
+        <div className="message" role="status">{dropAction === "wait" ? "Your file will open when this job finishes." : s.workflow ? "" : message}</div>
         {isDesktop && desktopPrefs && (
           <div className="group right simple-prefs-anchor">
             <button
@@ -230,7 +234,7 @@ export function SimpleView({
             message={message}
             onOpenAsGraph={() => {
               const { graph, files } = s.forGraph();
-              openAsGraph(graph, files, s.workflow!.title);
+              openAsGraph(graph, files, s.workflow!.title, customIds.has(s.workflow!.id) ? s.workflow!.id : undefined);
             }}
           />
         ) : (
@@ -244,6 +248,8 @@ export function SimpleView({
             onTogglePin={handleTogglePin}
             onToggleHide={handleToggleHide}
             customIds={customIds}
+            onShareCustom={onShareCustom}
+            onAddCustom={onAddCustom}
             onEditCustom={onEditCustom}
             onRenameCustom={onRenameCustom}
             onDeleteCustom={onDeleteCustom}

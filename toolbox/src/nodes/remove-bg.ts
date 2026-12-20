@@ -53,7 +53,8 @@ export const removeBackground: NodeDef = {
     const bg = inputs.background as ImageValue | undefined;
     const id = modelId(params.model);
     const { predictMask } = await import("./remove-bg-model");
-    const small = await predictMask(img, id, ctx.progress);
+    const small = await predictMask(img, id, ctx.progress, ctx.signal);
+    ctx.signal?.throwIfAborted();
     const alpha = finishMask(
       img,
       small,

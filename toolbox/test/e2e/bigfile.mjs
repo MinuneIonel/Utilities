@@ -7,6 +7,7 @@
 //   TOOLBOX_E2E_BIG=1            also encodes a 10-minute 1080p video (about 3 GB) to ProRes and
 //                                checks the window stays under 1.5 GB of memory (slow; not in CI)
 //   TOOLBOX_E2E_BIG_SECONDS=60   a shorter big case, for a quicker look at the memory
+import "../hidden.mjs";
 import { execFileSync, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";

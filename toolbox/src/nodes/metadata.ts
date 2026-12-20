@@ -1,11 +1,10 @@
 // Media Info / EXIF Inspector and Lossless Metadata Stripper nodes.
 import type { AudioValue, FileValue, ImageValue, NodeDef, TextValue, VideoValue } from "../runtime/types";
-import { fromBytes, fromDisk } from "./bytes";
-import { encodeImage } from "./image";
-import { formatMetadataReport, inspectImageBytes, stripImageMetadata } from "./metadata-core";
-import { lastError, nativeTools, toolFile } from "./native";
-import { mediaName } from "./source";
-import { stripMediaMetadataArgs } from "./video-quick-args";
+import { fromBytes, fromDisk } from "./bytes.ts";
+import { encodeImage } from "./image.ts";
+import { formatMetadataReport, inspectImageBytes, stripImageMetadata } from "./metadata-core.ts";
+import { mediaName } from "./source.ts";
+import { stripMediaMetadataArgs } from "./video-quick-args.ts";
 
 const cleanStem = (name: string, fallback: string) =>
   name
@@ -130,7 +129,7 @@ export const mediaStripMetadata: NodeDef = {
   type: "media.strip-metadata",
   title: "Strip metadata",
   category: "image",
-  description: "Removes EXIF, GPS, IPTC, XMP, and container metadata losslessly (without recompressing JPEG/PNG/video/audio). Runs on Render.",
+  description: "Removes private metadata without recompressing JPEG, PNG, video or audio. Keeps JPEG orientation. Runs on Render.",
   inputs: [
     { key: "image", label: "Image", type: "image", optional: true },
     { key: "video", label: "Video", type: "video", optional: true },
@@ -153,7 +152,7 @@ export const mediaStripMetadata: NodeDef = {
         const raw = new Uint8Array(await img.origin.arrayBuffer());
         const res = stripImageMetadata(raw);
         if (res.lossless) {
-          const ext = extOf(origName, raw[0] === 0xff ? "jpg" : "png");
+          const ext = raw[0] === 0xff ? (/\.jpeg$/i.test(origName) ? "jpeg" : "jpg") : "png";
           const mime = ext === "png" ? "image/png" : "image/jpeg";
           return { file: { kind: "file", name: `${stem}.${ext}`, mime, data: fromBytes(res.bytes) } };
         }
@@ -163,6 +162,7 @@ export const mediaStripMetadata: NodeDef = {
       return { file: { kind: "file", name: `${stem}.png`, mime: "image/png", data: fromBytes(png) } };
     }
 
+    const { lastError, nativeTools, toolFile } = await import("./native");
     const tools = nativeTools();
     if (!tools?.ffmpeg) throw new Error("Stripping video or audio metadata needs the desktop app (native ffmpeg).");
 

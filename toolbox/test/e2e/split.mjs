@@ -1,6 +1,7 @@
 // Split check: drives the built desktop app (npm run build first) through
 // Split into clips and Cut audio graphs and checks what Save wrote.
 //   node test/e2e/split.mjs     (on Linux under xvfb-run)
+import "../hidden.mjs";
 import { execFileSync, spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";

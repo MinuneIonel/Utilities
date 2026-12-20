@@ -1,7 +1,7 @@
 // Electron main process: one window, native menus, and the file access a
 // browser tab doesn't have. The UI itself is the Vite build in dist/.
 import { BrowserWindow, ClipboardItem, Menu, app, clipboard, dialog, globalShortcut, ipcMain, nativeImage, net, protocol, session, shell, systemPreferences } from "electron";
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { constants, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { access, copyFile, mkdir, readFile, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -19,14 +19,14 @@ import {
   isAllowedWrittenPath,
   isSafeSaveName,
   isSafeToOpenPath,
-  numberedOwn,
-  saveAction,
+  saveTarget,
   saveFoldersInGraph,
   stripUntrustedSignIn,
   subFolder,
 } from "./save-policy.js";
 import { createScratch } from "./scratch.js";
 import { killAllTools, registerTools } from "./tools.js";
+import { registerSyphon } from "./syphon.js";
 import { createTray } from "./tray.js";
 import { registerUpdater } from "./updater.js";
 
@@ -52,6 +52,11 @@ const runArgs = isRun(process.argv) ? parseRunArgs(process.argv, process.cwd(), 
 // it runs beside an open Toolbox, and never asks it to open the graph.
 const firstInstance = runArgs ? true : app.requestSingleInstanceLock();
 if (!firstInstance) app.quit();
+
+// TOOLBOX_HIDDEN=1: the whole app works, but its window, Dock icon and menu bar icon never show and it
+// never comes to the front. The checks in test/e2e use it, so they can run while someone works.
+const hidden = process.env.TOOLBOX_HIDDEN === "1";
+if (hidden && process.platform === "darwin") app.setActivationPolicy("accessory");
 
 /** No dialogs in a run from the command line: nobody is there to answer them. */
 function noDialogs() {
@@ -91,12 +96,13 @@ function createWindow() {
     height: 900,
     minWidth: 960,
     minHeight: 600,
+    show: !hidden,
     title: "Toolbox",
     backgroundColor: "#111214",
     titleBarStyle: process.platform === "darwin" ? "hiddenInset" : "default",
     // Centred in the 52 px top bar.
     trafficLightPosition: { x: 18, y: 19 },
-    webPreferences: { preload: path.join(here, "preload.cjs"), contextIsolation: true, sandbox: true },
+    webPreferences: { preload: path.join(here, "preload.cjs"), contextIsolation: true, sandbox: true, backgroundThrottling: !hidden },
   });
   win.loadURL(devUrl ?? "app://toolbox/index.html");
   // Graph files and media drops wait until the page (again, after a reload) says it's listening for them.
@@ -246,10 +252,14 @@ ipcMain.handle("save-file", async (_e, name, data, folder, opts = {}) => {
   const from = data && typeof data === "object" && !ArrayBuffer.isView(data) && "fromPath" in data ? data.fromPath : undefined;
   // Only Toolbox's own results are copied by path: the window never names any other file.
   if (from !== undefined && !scratch().inside(from)) throw new Error("Toolbox can only save its own results by path");
-  const put = (to) => (from !== undefined ? copyFile(from, to) : writeFile(to, data));
+  // Another app can take a free name between the check and the write.
+  const put = (to, exclusive = false) => from !== undefined
+    ? copyFile(from, to, exclusive ? constants.COPYFILE_EXCL : 0)
+    : writeFile(to, data, { flag: exclusive ? "wx" : "w" });
   const baseName = path.basename(String(name ?? ""));
   if (!isSafeSaveName(baseName)) throw new Error("Toolbox can't save a file with that name");
   let target;
+  let edited = false;
   if (folder) {
     const rootFolder = path.resolve(String(folder));
     if (!allowedSaveFolders().has(rootFolder) && !runSaveFolders.includes(rootFolder)) {
@@ -257,30 +267,26 @@ ipcMain.handle("save-file", async (_e, name, data, folder, opts = {}) => {
     }
     folder = subFolder(rootFolder, opts.sub);
     await mkdir(folder, { recursive: true });
-    target = path.join(folder, baseName);
-    const own = Array.isArray(opts.own) ? opts.own.filter((p) => typeof p === "string" && writtenFiles().has(p)).map((p) => path.resolve(p)) : [];
-    let isOwn = own.includes(path.resolve(target));
-    const taken = await exists(target);
-    // It numbered its file last time because the name was taken: that numbered file is the one to replace.
-    if (taken && !isOwn && saveAction(true, opts.exists, true) === "replace") {
-      const mine = numberedOwn(own, folder, baseName);
-      if (mine && (await exists(mine))) [target, isOwn] = [mine, true];
-    }
-    const action = saveAction(taken, opts.exists, isOwn);
-    if (action === "skip") return { path: target, kept: true };
-    if (action === "number") target = await freeName(folder, baseName);
-    if (action === "replace") {
-      // Written next to it first, so a failed write never loses the earlier file.
-      const part = `${target}.${process.pid}.part`;
+    const plan = await saveTarget(folder, baseName, opts, writtenFiles(), exists, freeName);
+    target = plan.path;
+    if (plan.kept) return plan;
+    edited = !!plan.edited;
+    if (plan.replace) {
+      // Check again after copying: a large video can take a while to write.
+      const part = `${target}.${crypto.randomUUID()}.part`;
       try {
-        await put(part);
+        await put(part, true);
+        if (!(await writtenFiles().unchanged(target))) {
+          edited = true;
+          target = await freeName(folder, baseName);
+        }
         await rename(part, target);
       } catch (e) {
         await rm(part, { force: true });
         throw e;
       }
-      writtenFiles().add(target);
-      return { path: target, kept: false };
+    } else {
+      await put(target, true);
     }
   } else {
     noDialogs();
@@ -288,10 +294,10 @@ ipcMain.handle("save-file", async (_e, name, data, folder, opts = {}) => {
     const r = await dialog.showSaveDialog(win, { defaultPath: name });
     if (r.canceled || !r.filePath) return null;
     target = r.filePath;
+    await put(target);
   }
-  await put(target);
-  writtenFiles().add(target);
-  return { path: target, kept: false };
+  await writtenFiles().rememberWrite(target);
+  return { path: target, kept: false, ...(edited ? { edited } : {}) };
 });
 
 // Results the graph worker streams to disk (an encoded video), written chunk by chunk.
@@ -546,6 +552,11 @@ let opening = Promise.resolve();
 function showAndFocus() {
   if (!win && app.isReady() && !runArgs) createWindow();
   if (!win) return;
+  comeForward();
+}
+
+function comeForward() {
+  if (!win || hidden) return;
   if (win.isMinimized()) win.restore();
   win.show();
   win.focus();
@@ -589,8 +600,7 @@ function openFromOutside(p) {
   }
   opening = opening.then(async () => {
     if (!win) return void waiting.push(p);
-    if (win.isMinimized()) win.restore();
-    win.focus();
+    comeForward();
     try {
       win.webContents.send("open-file", await readGraphFile(p));
     } catch {
@@ -619,18 +629,22 @@ ipcMain.handle("open-media-ready", () => {
 });
 
 // macOS hands over files opened with Toolbox (a double-click, or dropped on the Dock icon) this way, even before the app is ready.
+const dockMedia = [];
+let dockTimer;
 app.on("open-file", (e, p) => {
   e.preventDefault();
   if (isGraphPath(p)) openFromOutside(p);
-  else void openMediaFromOutside([p]);
+  else {
+    // Finder sends a separate event for each file in one drop.
+    dockMedia.push(p);
+    clearTimeout(dockTimer);
+    dockTimer = setTimeout(() => void openMediaFromOutside(dockMedia.splice(0)), 150);
+  }
 });
 
 // Windows and Linux start a second Toolbox with the file's path; it quits at once and the path arrives here.
 app.on("second-instance", (_e, argv, cwd) => {
-  if (win) {
-    if (win.isMinimized()) win.restore();
-    win.focus();
-  }
+  comeForward();
   for (const p of graphPathsIn(argv.slice(1), cwd)) openFromOutside(p);
   const media = mediaPathsIn(argv.slice(1), cwd);
   if (media.length) void openMediaFromOutside(media);
@@ -692,7 +706,7 @@ function applyDesktopPrefs() {
   } catch {
     /* shortcut may be invalid or unavailable in headless CI */
   }
-  if (prefs.showTray && !trayHandle) {
+  if (prefs.showTray && !trayHandle && !hidden) {
     const iconName = process.platform === "darwin" ? "trayTemplate.png" : "icon.png";
     trayHandle = createTray({
       iconPath: path.resolve(here, "../build", iconName),
@@ -731,7 +745,7 @@ ipcMain.on("set-recent-tools", (_e, list) => {
 
 // shell.openPath runs whatever it's given, so only files Toolbox wrote.
 ipcMain.handle("reveal", (_e, p) => {
-  if (writtenFiles().has(p)) shell.showItemInFolder(p);
+  if (writtenFiles().has(p) && !hidden) shell.showItemInFolder(p);
 });
 ipcMain.handle("open-path", async (_e, p) => {
   if (!writtenFiles().has(p)) return "Toolbox didn't write that file";
@@ -939,6 +953,7 @@ app.whenReady().then(() => {
   // Tools read the files the person gave Toolbox, allowed folders, and Toolbox's own results in the scratch folder.
   registerTools(async (p) => allowedFiles().has(p) || runAllowed(p) || scratch().inside(p) || (await inAllowedFolder(p)), scratch());
   registerModels();
+  registerSyphon(() => win);
   if (runArgs) {
     // No Dock icon for a run on a Mac.
     app.dock?.hide();

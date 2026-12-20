@@ -148,7 +148,7 @@ export function setFolderLister(f: FolderLister | undefined) {
 export const folderLister = () => folders;
 
 /** Gets a model file by name (downloading it once, in the desktop app); progress is -1 while unknown. */
-export type ModelFetcher = (file: string, onProgress?: (fraction: number, label?: string) => void) => Promise<Uint8Array>;
+export type ModelFetcher = (file: string, onProgress?: (fraction: number, label?: string) => void, signal?: AbortSignal) => Promise<Uint8Array>;
 
 let models: ModelFetcher | undefined;
 

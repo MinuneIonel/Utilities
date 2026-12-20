@@ -144,3 +144,19 @@ export function isAllowedWrittenPath(p, hasPath) {
   if (typeof p !== "string" || !p || /[\x00-\x1f\x7f]/.test(p) || !path.isAbsolute(p)) return false;
   return Boolean(hasPath(path.resolve(p)));
 }
+
+/** Only a matching name in this folder, still as we wrote it, may be replaced. */
+export async function saveTarget(folder, name, opts, written, exists, freeName) {
+  const base = path.join(folder, name);
+  const taken = await exists(base);
+  if (taken && opts.exists === "skip" && !opts.usedBase) return { path: base, kept: true };
+  if (saveAction(true, opts.exists, true) === "replace") {
+    const own = Array.isArray(opts.own) ? opts.own.filter((p) => written.has(p)).map((p) => path.resolve(p)) : [];
+    const mine = own.includes(base) ? base : numberedOwn(own, folder, name);
+    if (mine && (await exists(mine))) {
+      if (await written.unchanged(mine)) return { path: mine, replace: true };
+      return { path: await freeName(folder, name), edited: true };
+    }
+  }
+  return { path: taken ? await freeName(folder, name) : base };
+}

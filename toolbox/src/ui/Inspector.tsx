@@ -1,4 +1,5 @@
 import { useContext, useEffect, useMemo, useState, type ReactNode } from "react";
+import { withoutSecrets } from "../graph-file";
 import { REGISTRY } from "../nodes";
 import { formatTime, parseTime } from "../nodes/clips";
 import { bridge } from "../platform";
@@ -7,6 +8,7 @@ import type { NodeDef, NodeFacts, NumberParam, ParamDef, Params } from "../runti
 import { fromLog, labelParts, LOG_STOPS, pctToSeconds, pickIndex, secondsToPct, sliderRange, toLog } from "./number-scale";
 import { RuntimeContext, type ToolFlowNode } from "./context";
 import { AsciiPanel } from "./AsciiPanel";
+import { listDevices, watchDevices, type DeviceKind } from "../cameras";
 import { DitherPanel } from "./DitherPanel";
 
 /** A text box that only applies its value on Enter (or blur for multiline) — for links that start downloads. */
@@ -60,9 +62,12 @@ function PresetBar({ def, params, apply }: { def: NodeDef; params: Params; apply
   useEffect(() => setConfirm(false), [params]);
 
   const list = book[def.type] ?? [];
-  const current = presetParams(def, params);
+  const current = withoutSecrets(presetParams(def, params), def.params);
   const match = matchingPreset(list, current);
   const store = (next: PresetBook) => {
+    for (const [type, presets] of Object.entries(next)) {
+      next[type] = presets.map((p) => ({ ...p, params: withoutSecrets(p.params, REGISTRY.get(type)?.params) }));
+    }
     setBook(next);
     try {
       storage()?.setItem(PRESET_STORE, JSON.stringify(next));
@@ -114,7 +119,7 @@ function PresetBar({ def, params, apply }: { def: NodeDef; params: Params; apply
         title={list.length ? "Put back settings you saved for this kind of node" : "Settings you save show up here"}
         onChange={(e) => {
           const p = list.find((x) => x.name === e.target.value);
-          if (p) apply(structuredClone(p.params));
+          if (p) apply(withoutSecrets(p.params, def.params));
         }}
       >
         <option value="">{list.length ? (match ? "" : "My presets…") : "My presets: none saved yet"}</option>
@@ -334,6 +339,16 @@ function NumberField({ def, value, set, facts, params, reset }: { def: NumberPar
   );
 }
 
+function PasswordInput({ label, value, set }: { label: string; value: string; set: (v: string) => void }) {
+  const [shown, setShown] = useState(false);
+  return (
+    <div className="password-input">
+      <input type={shown ? "text" : "password"} value={value} aria-label={label} autoComplete="new-password" spellCheck={false} onChange={(e) => set(e.target.value)} />
+      <button type="button" aria-pressed={shown} onClick={() => setShown(!shown)}>{shown ? "Hide" : "Show"}</button>
+    </div>
+  );
+}
+
 /**
  * One setting, drawn from its ParamDef. `facts` (what the node found when it last ran) fits sliders
  * and pickers to it; `fallback` is the default, which ↺ puts back. Simple view's forms use it too.
@@ -369,7 +384,9 @@ export function Field({ def, value, set, facts, params, fallback }: { def: Param
       return (
         <div className="field">
           <Top label={def.label} />
-          {def.commit ? (
+          {def.secret ? (
+            <PasswordInput label={def.label} value={String(value ?? "")} set={set} />
+          ) : def.commit ? (
             <CommitInput value={String(value ?? "")} set={set} placeholder={def.placeholder} multiline={def.multiline} label={def.label} />
           ) : def.multiline ? (
             <textarea rows={6} value={String(value ?? "")} placeholder={def.placeholder} onChange={(e) => set(e.target.value)} spellCheck={false} aria-label={def.label} />
@@ -390,9 +407,41 @@ export function Field({ def, value, set, facts, params, fallback }: { def: Param
         </label>
       );
     }
+    case "camera":
+    case "microphone":
+      return <DeviceField kind={def.kind} label={def.label} value={String(value ?? "")} set={set} />;
     case "custom":
       return null;
   }
+}
+
+/** The cameras or microphones this computer has right now; a chosen one that isn't connected stays chosen, for when it comes back. */
+function DeviceField({ kind, label, value, set }: { kind: DeviceKind; label: string; value: string; set: (v: string) => void }) {
+  const [names, setNames] = useState<string[]>();
+  useEffect(() => {
+    let gone = false;
+    const look = () => void listDevices(kind).then((list) => !gone && setNames(list.map((c) => c.label)));
+    look();
+    const stop = watchDevices(look);
+    return () => {
+      gone = true;
+      stop();
+    };
+  }, [kind]);
+  return (
+    <div className="field">
+      <Top label={label} />
+      <select value={value} onChange={(e) => set(e.target.value)} aria-label={label}>
+        <option value="">{kind === "camera" ? "Automatic" : "System default"}</option>
+        {names?.map((c) => (
+          <option key={c} value={c}>
+            {c}
+          </option>
+        ))}
+        {value && !names?.includes(value) && <option value={value}>{names ? `${value} (not connected)` : value}</option>}
+      </select>
+    </div>
+  );
 }
 
 export function Inspector({ node, onParams, onForgetDone }: { node: ToolFlowNode | undefined; onParams: (id: string, patch: Params) => void; onForgetDone?: (id: string) => void }) {
@@ -409,6 +458,7 @@ export function Inspector({ node, onParams, onForgetDone }: { node: ToolFlowNode
     if (d.kind !== "custom") return <Field key={`${node.id}:${d.key}`} def={d} value={p[d.key]} set={set(d.key)} facts={facts} params={p} fallback={defaults[d.key]} />;
     if (def.type === "dither.recipe") return <DitherPanel key={node.id} value={p.recipe} onChange={set("recipe")} />;
     if (def.type === "ascii.convert") return <AsciiPanel key={node.id} value={p.settings} onChange={set("settings")} />;
+    if (def.type === "input.syphon") return <SyphonSource key={node.id} value={String(p.source ?? "")} set={set("source")} sources={facts?.items ?? []} />;
     return null;
   };
   const advanced = shown.filter((d) => d.advanced);
@@ -445,6 +495,24 @@ export function Inspector({ node, onParams, onForgetDone }: { node: ToolFlowNode
         />
       )}
     </aside>
+  );
+}
+
+/** Which app a Syphon In node shows. A chosen one that isn't sending stays chosen, for when it comes back. */
+function SyphonSource({ value, set, sources }: { value: string; set: (v: unknown) => void; sources: readonly string[] }) {
+  return (
+    <div className="field">
+      <Top label="From" />
+      <select value={value} onChange={(e) => set(e.target.value)} aria-label="From">
+        <option value="">The first app that sends</option>
+        {sources.map((s) => (
+          <option key={s} value={s}>
+            {s}
+          </option>
+        ))}
+        {value && !sources.includes(value) && <option value={value}>{value} (not sending)</option>}
+      </select>
+    </div>
   );
 }
 

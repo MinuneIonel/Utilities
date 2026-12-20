@@ -54,7 +54,7 @@ export const qrCode: NodeDef = {
     },
     { key: "text", label: "Link or text", kind: "text", multiline: true, placeholder: "https://…" },
     { key: "ssid", label: "Network name", kind: "text" },
-    { key: "password", label: "Password", kind: "text" },
+    { key: "password", label: "Password", kind: "text", secret: true },
     {
       key: "security",
       label: "Security",
@@ -113,7 +113,9 @@ export const qrCode: NodeDef = {
   // Preview draws a smaller image when Size is above the preview cap.
   cacheKey: (_p, ctx) => ctx.mode,
   async run(inputs, params, ctx) {
-    const payload = qrPayload(contentOf(params, inputs.text as TextValue | undefined));
+    const content = contentOf(params, inputs.text as TextValue | undefined);
+    if (content.type === "wifi" && content.security !== "nopass" && !content.password) throw new Error("Type the Wi-Fi password again.");
+    const payload = qrPayload(content);
     if (!payload.trim()) throw new Error("Nothing to put in the QR code yet: fill in the content.");
     const matrix = qrMatrix(payload, (["L", "M", "Q", "H"].includes(String(params.level)) ? params.level : "M") as QrLevel);
     const full = Math.max(16, Number(params.size) || 1024);

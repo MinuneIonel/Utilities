@@ -1,6 +1,7 @@
 // QR check: drives the built desktop app (npm run build first) through QR code graphs,
 // then scans what Save wrote.
 //   node test/e2e/qr.mjs     (on Linux under xvfb-run)
+import "../hidden.mjs";
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import os from "node:os";

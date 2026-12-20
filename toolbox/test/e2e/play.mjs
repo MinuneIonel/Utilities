@@ -3,6 +3,7 @@
 // a Dither slider changed while playing must have the picture moving again within half a second;
 // an Audio file's card plays its sound. Also reports how fast a 1080p clip plays through Dither.
 //   node test/e2e/play.mjs     (npm run build first; on Linux under xvfb-run)
+import "../hidden.mjs";
 import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";

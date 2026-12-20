@@ -1,5 +1,5 @@
 import { doneKey, type DoneFiles } from "../folder-input";
-import { bridge } from "../platform";
+import { bridge, hasSyphon } from "../platform";
 import type { Bytes, Graph } from "./types";
 import type { FromWorker, NodeUpdate, PlayMessage, ProgressUpdate, SavedFile, StripMessage, ToWorker } from "./worker";
 import RuntimeWorker from "./worker?worker";
@@ -65,6 +65,45 @@ export class RuntimeClient {
     this.worker.postMessage({ type: "cam-frame", id, bitmap, t } satisfies ToWorker, [bitmap]);
   }
 
+  private syphonAsked = 0;
+  private syphonOn = false;
+  private lastSyphon: { graph: Graph; scope: string } | undefined;
+  /** What a Syphon Out node is doing, for its card. */
+  onSyphonStatus?: (scope: string, id: string, text: string) => void;
+  /** A Syphon In node has something new to show. */
+  onLiveFrame?: () => void;
+
+  /** Follows the graph on screen's Syphon nodes; starts Syphon the first time there is one. */
+  syphon(graph: Graph, scope: string) {
+    const uses = graph.nodes.some((n) => n.type === "input.syphon" || n.type === "output.syphon");
+    if (!hasSyphon || (!uses && !this.lastSyphon)) return;
+    if (uses && !this.syphonAsked) this.openSyphon();
+    if (uses !== this.syphonOn) bridge?.syphonLive?.((this.syphonOn = uses));
+    this.lastSyphon = { graph, scope };
+    this.send({ type: "syphon", graph, scope });
+  }
+
+  /** One end of a new channel goes to the worker, the other through the preload to the Syphon process. */
+  private openSyphon() {
+    this.syphonAsked = Date.now();
+    const { port1, port2 } = new MessageChannel();
+    window.postMessage("toolbox-syphon-port", location.origin, [port1]);
+    this.worker.postMessage({ type: "syphon-port", port: port2 } satisfies ToWorker, [port2]);
+  }
+
+  private textCalls = new Map<number, (text: string | undefined) => void>();
+
+  /** The whole text a node's last run made: what its card shows may be cut short. */
+  async copyText(nodeId: string, scope = this.scope): Promise<string> {
+    const callId = ++this.reqId;
+    const text = await new Promise<string | undefined>((resolve) => {
+      this.textCalls.set(callId, resolve);
+      this.send({ type: "text-get", callId, scope, nodeId });
+    });
+    if (text === undefined) throw new Error("There's no text here yet");
+    return text;
+  }
+
   /** Ends webcam recordings; the render then finishes writing its files. */
   stopRecording() {
     this.send({ type: "cam-stop" });
@@ -73,6 +112,11 @@ export class RuntimeClient {
   /** A camera's recording starts; with sound, its file follows through camAudio after Stop. */
   camRecording(id: string, sound: boolean) {
     this.send({ type: "cam-rec", id, sound });
+  }
+
+  /** A camera closed: its last picture isn't needed any more. */
+  camGone(id: string, problem?: string) {
+    this.send({ type: "cam-gone", id, problem });
   }
 
   camAudio(id: string, blob: Blob | undefined) {
@@ -182,6 +226,23 @@ export class RuntimeClient {
     if (msg.type === "strip-info" || msg.type === "strip-thumb" || msg.type === "strip-wave" || msg.type === "strip-end") {
       if (this.onStrip) this.onStrip(msg);
       else if (msg.type === "strip-thumb" || msg.type === "strip-wave") msg.bitmap.close();
+      return;
+    }
+    if (msg.type === "syphon-status") return void this.onSyphonStatus?.(msg.scope, msg.id, msg.text);
+    if (msg.type === "live-frame") return void this.onLiveFrame?.();
+    if (msg.type === "syphon-lost") {
+      // It crashed, say: start it again (if it's still needed), but not over and over.
+      const wait = Math.max(0, this.syphonAsked + 3000 - Date.now());
+      setTimeout(() => {
+        if (!this.syphonOn) return void (this.syphonAsked = 0);
+        this.openSyphon();
+        if (this.lastSyphon) this.send({ type: "syphon", ...this.lastSyphon });
+      }, wait);
+      return;
+    }
+    if (msg.type === "text-result") {
+      this.textCalls.get(msg.callId)?.(msg.text);
+      this.textCalls.delete(msg.callId);
       return;
     }
     if (msg.type === "progress") {

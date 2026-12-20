@@ -1,4 +1,4 @@
-import { checkGraph, type CheckedGraph } from "./graph-file";
+import { checkGraph, withoutSecrets, type CheckedGraph } from "./graph-file";
 import { REGISTRY } from "./nodes";
 import type { Graph, GraphNode } from "./runtime/types";
 import type { InputMode, WorkflowForm } from "./simple-form";
@@ -44,7 +44,7 @@ export function parseGraph(text: string): Graph {
  */
 export function serializeGraph(g: Graph, indent = 2): string {
   const nodes = g.nodes.map((n) => {
-    const params = { ...n.params };
+    const params = withoutSecrets(n.params, REGISTRY.get(n.type)?.params);
     if ("assetId" in params) params.assetId = "";
     if ("assetIds" in params) params.assetIds = [];
     return { ...n, params };
@@ -75,6 +75,7 @@ export interface Workflow {
   title: string;
   description: string;
   build(): Graph;
+  fileKey?: string;
   /** How Simple view shows it (see simple-form.ts). */
   form: WorkflowForm;
 }
@@ -843,7 +844,9 @@ export const WORKFLOWS: Workflow[] = [
       blurb: "Record yourself through a dither effect and save an MP4. Record starts, Stop ends.",
       fields: [
         { node: 1, param: "recipe", label: "Look" },
+        { node: 0, param: "camera", label: "Camera" },
         { node: 0, param: "sound", label: "Record sound" },
+        { node: 0, param: "mic", label: "Microphone" },
       ],
       action: "Record",
       topic: "camera",

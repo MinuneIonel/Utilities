@@ -2,6 +2,7 @@
 // a playlist's videos as a list of titles, a playhead as a time, Resize's slider up to the image's own
 // size, Split's clip count up to the video's length, a folder's files by name, proportional sliders.
 // Screenshots of the panel go to $INSPECTOR_SHOTS when set.
+import "../hidden.mjs";
 import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";

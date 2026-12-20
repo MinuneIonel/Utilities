@@ -1,7 +1,15 @@
 // Exposes the few native abilities the UI needs, as window.toolbox (see src/platform.ts).
 const { contextBridge, ipcRenderer, webUtils } = require("electron");
 
+// A port can't go through contextBridge: the page posts it here, and it goes on to the Syphon process.
+window.addEventListener("message", (e) => {
+  if (e.source === window && e.data === "toolbox-syphon-port" && e.ports.length) ipcRenderer.postMessage("syphon-port", null, [...e.ports]);
+});
+
 contextBridge.exposeInMainWorld("toolbox", {
+  /** Whether this Toolbox can send and receive Syphon (a Mac, with the add-on). */
+  syphon: ipcRenderer.sendSync("syphon-available") === true,
+  syphonLive: (on) => ipcRenderer.send("syphon-live", !!on),
   saveFile: (name, data, folder, opts) => ipcRenderer.invoke("save-file", name, data, folder, opts),
   scratchOpen: (id, name) => ipcRenderer.invoke("scratch-open", id, name),
   scratchWrite: (id, chunk, position) => ipcRenderer.invoke("scratch-write", id, chunk, position),

@@ -4,6 +4,7 @@
 // and the files it was given aren't remembered afterwards. Exit codes: 0 when it worked, 1 when a
 // node failed (named in the message), 2 for bad arguments or graph files. A run beside an open
 // Toolbox isn't swallowed by it and doesn't open the graph in a tab, and the graph still opens there.
+import "../hidden.mjs";
 import { execFileSync, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";

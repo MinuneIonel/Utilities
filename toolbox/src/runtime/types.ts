@@ -90,6 +90,8 @@ export interface FrameOptions {
    * source may skip them without drawing them (and every frame node after it is spared too).
    */
   skipTo?: () => number;
+  /** Shown as it happens (Syphon Out): a live source gives only its newest frame, not every one. */
+  live?: boolean;
 }
 
 /**
@@ -259,10 +261,12 @@ export type ParamDef = { advanced?: boolean } & (
   | NumberParam
   | { key: string; label: string; kind: "select"; options: { value: string; label: string }[] }
   /** `commit` applies the value on Enter or blur instead of every keystroke. */
-  | { key: string; label: string; kind: "text"; multiline?: boolean; commit?: boolean; placeholder?: string }
+  | { key: string; label: string; kind: "text"; secret?: boolean; multiline?: boolean; commit?: boolean; placeholder?: string }
   | { key: string; label: string; kind: "toggle" }
   /** A number of seconds, typed and shown as m:ss.d (it stays a number, so saved graphs keep working). */
   | { key: string; label: string; kind: "time" }
+  /** One of the computer's cameras or microphones, by name; "" lets the system choose (src/cameras.ts). */
+  | { key: string; label: string; kind: "camera" | "microphone" }
   /** Edited by a node-specific inspector panel (e.g. Dither Lab's effect stack). */
   | { key: string; label: string; kind: "custom" }
 );
@@ -280,6 +284,8 @@ export interface RunContext {
   cameras?: ReadonlyMap<string, CameraFeed>;
   /** Reports progress of a long job, 0–1. */
   progress?(fraction: number, label?: string): void;
+  /** The number of the video frame being made, when the node runs on every frame (for noise that moves). */
+  frame?: number;
   /** Aborted when Render is cancelled. */
   signal?: AbortSignal;
   /**
@@ -294,8 +300,10 @@ export interface CameraFeed {
   /** Bumped on every new frame, so previews re-run. */
   version: number;
   latest?: ImageValue;
+  /** Why there are no frames: the chosen camera isn't connected, say. */
+  problem?: string;
   /** Frames from now until the recording stops. */
-  record(signal?: AbortSignal): AsyncIterable<FrameItem>;
+  record(signal?: AbortSignal, live?: boolean): AsyncIterable<FrameItem>;
   /** The microphone's recording, when this Render records sound; resolves after Stop. */
   sound?: Promise<Blob | undefined>;
 }
@@ -347,6 +355,8 @@ export interface NodeDef {
   hidden?: boolean;
   /** Only offered in the desktop app (it reads folders on the computer). */
   desktopOnly?: boolean;
+  /** Only offered in the desktop app on a Mac (Syphon). */
+  macOnly?: boolean;
   /**
    * Output changes on its own (a webcam's newest frame). Its results, and those of
    * every node after it, are never cached: they would only fill the cache with
@@ -363,6 +373,8 @@ export interface NodeDef {
    * is previewed). Render's result doesn't depend on them, so changing one never re-renders.
    */
   previewParams?: string[];
+  /** True when this job, set like this, does depend on them: it uses the very frame the playhead is on. */
+  usesPoster?(params: Params): boolean;
   /**
    * The names a `pick` setting chooses from, and anything else about what the node works on that the
    * runtime can't see in its values (a playlist's titles, a folder's files). Merged over the facts the
@@ -407,6 +419,8 @@ export interface NodeResult {
    * params. Job nodes are cached by it, and a job's last render is stale when it differs.
    */
   renderKey?: string;
+  /** Like renderKey, but also different for another playhead: for jobs that use the frame it is on (usesPoster). */
+  posterKey?: string;
   ms?: number;
   error?: string;
   /** What the node found, for the inspector (see NodeFacts). */

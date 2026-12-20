@@ -12,8 +12,10 @@ import { setFolderLister, setLocalPath, setModelFetcher, setNativeTools, setScra
 import { pdfRender } from "../nodes/pdf";
 import { isDisk } from "../nodes/source";
 import { ResultCache, evaluate } from "./evaluate";
-import { AckWindow, LATE_MS, nextAction, PlayClock } from "./pacing";
-import type { Bytes, CameraFeed, FrameItem, FrameOptions, Graph, ImageValue, NodeFacts, NodeStatus, Value, VideoValue } from "./types";
+import { AckWindow } from "./pacing";
+import { playFrames } from "./play-frames";
+import { SyphonLink } from "./syphon";
+import type { Bytes, CameraFeed, FrameItem, Graph, ImageValue, NodeFacts, NodeStatus, Value, VideoValue } from "./types";
 
 export type ToWorker =
   /** A dropped file, and where it is on disk in the desktop app. */
@@ -34,6 +36,8 @@ export type ToWorker =
   /** A recording is about to start on this camera, with or without sound. */
   | { type: "cam-rec"; id: string; sound: boolean }
   /** The microphone's recording, sent after Stop (none if recording it failed). */
+  /** A camera closed; `problem` says why when it should have been there. */
+  | { type: "cam-gone"; id: string; problem?: string }
   | { type: "cam-audio"; id: string; blob?: Blob }
   /** Which native tools the desktop app has (none in a browser). */
   | { type: "tools"; ffmpeg: boolean; ytdlp: boolean; sips?: boolean; encoders?: string[]; hwaccels?: string[] }
@@ -60,6 +64,12 @@ export type ToWorker =
    * of `source` (the video file it comes from) or the waveform of `base` if it's a sound. `whole`
    * shows all of the source's file rather than just the part it keeps. `graph` is just what feeds `base`.
    */
+  /** The port to the Syphon process (desktop app on a Mac), sent when a graph first needs it. */
+  | { type: "syphon-port"; port: MessagePort }
+  /** The graph whose Syphon nodes are live: the one on screen (empty when there is none). */
+  | { type: "syphon"; graph: Graph; scope: string }
+  /** The whole text a node's last run made (its update may carry only the beginning); answered with text-result. */
+  | { type: "text-get"; callId: number; scope: string; nodeId: string }
   | { type: "strip"; reqId: number; graph: Graph; scope: string; source: { id: string; port: string }; base: { id: string; port: string }; whole: boolean };
 
 /** What the timeline gets: its length first, then the pictures one by one, so the strip fills in. */
@@ -151,6 +161,12 @@ export type FromWorker =
   | ToolRequest
   /** `folders`: after a Render, the files each folder node with "Only new files" worked on. */
   | { type: "done"; reqId: number; mode: "preview" | "render"; error?: string; folders?: { nodeId: string; done: DoneFiles }[] }
+  /** What a Syphon Out node is doing ("" when it has stopped). */
+  | { type: "syphon-status"; scope: string; id: string; text: string }
+  /** A Syphon frame came in, or other apps started sending: worth a new preview. */
+  | { type: "live-frame" }
+  | { type: "syphon-lost" }
+  | { type: "text-result"; callId: number; text?: string }
   /** Scratch files no cached result holds any more: the desktop app deletes them. */
   | { type: "scratch-free"; paths: string[] };
 
@@ -158,9 +174,25 @@ export type FromWorker =
 class Feed implements CameraFeed {
   version = 0;
   latest?: ImageValue;
+  problem?: string;
   sound?: Promise<Blob | undefined>;
   private gotSound?: (b: Blob | undefined) => void;
-  private listeners = new Set<(f: FrameItem | null) => void>();
+  /** Who takes the frames: recordings (false) and what is only shown live (true). */
+  private listeners = new Map<(f: FrameItem | null) => void, boolean>();
+
+  /** Called when its last recording has ended. */
+  static onRecorded?: () => void;
+  /** Stop was pressed: a recording that hasn't begun yet (its render was waiting) ends at once. */
+  static stopped = false;
+
+  /** A recording's sound is still on its way. */
+  get awaitsSound() {
+    return !!this.gotSound;
+  }
+
+  get recording() {
+    return [...this.listeners.values()].includes(false);
+  }
 
   /** A new recording: with sound, encoders wait for its file after Stop. */
   expectSound(sound: boolean) {
@@ -174,28 +206,35 @@ class Feed implements CameraFeed {
 
   push(img: ImageValue, t: number) {
     this.latest = img;
+    this.problem = undefined;
     this.version++;
-    for (const l of this.listeners) l({ value: img, timestamp: t, duration: 1 / 30 });
+    for (const l of this.listeners.keys()) l({ value: img, timestamp: t, duration: 1 / 30 });
   }
 
-  stop() {
-    for (const l of this.listeners) l(null);
+  /** Ends the recordings; what's shown live goes on, unless the source is `gone`. */
+  stop(gone = false) {
+    for (const [l, live] of this.listeners) if (gone || !live) l(null);
     // The window sends the sound shortly after Stop; don't let a lost message hold up the files.
     const done = this.gotSound;
     if (done) setTimeout(() => done(undefined), 10_000);
   }
 
-  async *record(signal?: AbortSignal): AsyncGenerator<FrameItem> {
+  /** `live`: for showing right now, so only the newest frame waits; a recording keeps them in order. */
+  async *record(signal?: AbortSignal, live = false): AsyncGenerator<FrameItem> {
     const queue: (FrameItem | null)[] = [];
     let wake: (() => void) | undefined;
     // Frames arrive faster than slow graphs can use them; past a couple of seconds' backlog, drop them.
     const listener = (f: FrameItem | null) => {
+      if (f && live) queue.length = 0;
       if (f && queue.length > 60) return;
       queue.push(f);
       wake?.();
     };
     const onAbort = () => listener(null);
-    this.listeners.add(listener);
+    this.listeners.set(listener, live);
+    // Something to show right away, even if the source is standing still.
+    if (live && this.latest) listener({ value: this.latest, timestamp: performance.now() / 1000, duration: 1 / 30 });
+    if (signal?.aborted || (!live && Feed.stopped)) listener(null);
     signal?.addEventListener("abort", onAbort);
     let t0: number | undefined;
     try {
@@ -209,12 +248,28 @@ class Feed implements CameraFeed {
       }
     } finally {
       this.listeners.delete(listener);
+      if (!live && !this.recording) Feed.onRecorded?.();
       signal?.removeEventListener("abort", onAbort);
     }
   }
 }
 
 const cameras = new Map<string, Feed>();
+const feedOf = (id: string) => {
+  let feed = cameras.get(id);
+  if (!feed) cameras.set(id, (feed = new Feed()));
+  return feed;
+};
+
+/** Its source has gone: a camera that closed, or a Syphon source. */
+function dropFeed(id: string) {
+  const feed = cameras.get(id);
+  if (!feed) return;
+  // A recording waits for the source to come back, or for Stop.
+  if (feed.recording || feed.awaitsSound) return void (feed.latest = undefined);
+  feed.stop(true);
+  cameras.delete(id);
+}
 
 /**
  * Marks this worker's tool and scratch-file ids. Simple view runs a second worker beside the
@@ -334,6 +389,7 @@ self.onmessage = (e: MessageEvent<ToWorker>) => {
     else forgetSent(msg.scope);
   } else if (msg.type === "forget") {
     forgetSent(msg.scope);
+    for (const k of [...lastText.keys()]) if (k.startsWith(`${msg.scope}:`)) lastText.delete(k);
     cache.forget(msg.scope);
     forgetFolders(msg.scope);
   } else if (msg.type === "relist") relistFolders();
@@ -354,6 +410,9 @@ self.onmessage = (e: MessageEvent<ToWorker>) => {
     if (msg.result) call?.resolve(msg.result);
     else call?.reject(new Error(msg.error ?? "Couldn't look in the folder"));
   }
+  else if (msg.type === "syphon-port") syphon.connect(msg.port);
+  else if (msg.type === "syphon") syphon.sync(msg.graph, msg.scope);
+  else if (msg.type === "text-get") post({ type: "text-result", callId: msg.callId, text: lastText.get(`${msg.scope}:${msg.nodeId}`) });
   else if (msg.type === "stop-downloads") stopDownloads();
   else if (msg.type === "cancel") {
     renderCancelled = true;
@@ -361,16 +420,20 @@ self.onmessage = (e: MessageEvent<ToWorker>) => {
     stopDownloads();
     for (const f of cameras.values()) f.setSound(undefined);
   } else if (msg.type === "cam-frame") {
-    let feed = cameras.get(msg.id);
-    if (!feed) cameras.set(msg.id, (feed = new Feed()));
-    feed.push(bitmapToImage(msg.bitmap), msg.t);
+    feedOf(msg.id).push(bitmapToImage(msg.bitmap), msg.t);
   } else if (msg.type === "cam-stop") {
+    // The feeds stay: the microphone's sound is still on its way to them.
+    Feed.stopped = true;
     for (const f of cameras.values()) f.stop();
-    cameras.clear();
   } else if (msg.type === "cam-rec") {
-    let feed = cameras.get(msg.id);
-    if (!feed) cameras.set(msg.id, (feed = new Feed()));
-    feed.expectSound(msg.sound);
+    feedOf(msg.id).expectSound(msg.sound);
+  } else if (msg.type === "cam-gone") {
+    dropFeed(msg.id);
+    if (msg.problem) {
+      const feed = feedOf(msg.id);
+      feed.problem = msg.problem;
+      feed.version++;
+    }
   } else if (msg.type === "cam-audio") {
     cameras.get(msg.id)?.setSound(msg.blob);
   } else if (msg.type === "play") {
@@ -395,10 +458,17 @@ self.onmessage = (e: MessageEvent<ToWorker>) => {
     if (playing?.reqId === msg.reqId) playing.acks.acked();
   } else if (msg.type === "tools") {
     setModelFetcher(
-      (file, onProgress) =>
+      (file, onProgress, signal) =>
         new Promise((resolve, reject) => {
           const callId = `t${WORKER}.${++toolCallN}`;
-          toolCalls.set(callId, { resolve: (r) => resolve((r as ToolResult).files[file]), reject, onProgress });
+          const onAbort = () => post({ type: "tool-cancel", callId });
+          signal?.addEventListener("abort", onAbort, { once: true });
+          toolCalls.set(callId, {
+            resolve: (r) => resolve((r as ToolResult).files[file]),
+            reject,
+            onProgress,
+            cleanup: () => signal?.removeEventListener("abort", onAbort),
+          });
           post({ type: "model-get", callId, file });
         }),
     );
@@ -473,6 +543,7 @@ self.onmessage = (e: MessageEvent<ToWorker>) => {
       stopPlay();
       stripAbort.abort();
       renderCancelled = false;
+      Feed.stopped = false;
       renderAbort = new AbortController();
     }
     queue = queue.then(() => run(msg.reqId, msg.mode, msg.graph, msg.scope));
@@ -520,12 +591,6 @@ async function startPlay(s: PlaySession, msg: Extract<ToWorker, { type: "play" }
   void playValue(s, value, msg.at).catch((err) => endPlay(s, err));
 }
 
-const sleep = (ms: number, signal: AbortSignal) =>
-  new Promise<void>((resolve) => {
-    const t = setTimeout(resolve, ms);
-    signal.addEventListener("abort", () => (clearTimeout(t), resolve()), { once: true });
-  });
-
 async function frameBitmap(v: Value): Promise<ImageBitmap> {
   const img = v.kind === "grid" ? gridToImage(v) : v;
   if (img.kind !== "image") throw new Error("Only pictures can play");
@@ -548,45 +613,67 @@ async function playValue(s: PlaySession, v: Value, at: number) {
   // A file on disk plays straight from the scratch folder; a dropped file's Blob is cheap to hand over.
   const audio = src && { ...(isDisk(src) ? { url: src.url } : { blob: src }), start: video.range?.start ?? 0 };
   post({ type: "play-info", reqId, duration: video.duration, frames: true, audio });
-  let from = at >= 0.995 ? 0 : Math.max(0, at) * video.duration;
-  let prev: PlayClock | undefined;
-  for (;;) {
-    const clock = new PlayClock(from, video.fps, prev);
-    prev = clock;
-    const opts: FrameOptions = { maxSide: PLAY_MAX, from, skipTo: () => clock.skipTo(performance.now()) };
-    let count = 0;
-    let lastPost = performance.now();
-    let lastShown = lastPost;
-    for await (const f of video.frames(signal, opts)) {
-      if (signal.aborted) return;
-      count++;
-      const got = performance.now();
-      if (!clock.started) clock.start(got, f.timestamp);
-      const act = nextAction(clock.at(got) * 1000, f.timestamp * 1000, LATE_MS, got - lastShown);
-      if (act === "skip") continue;
-      if (act === "wait") await sleep(clock.until(got, f.timestamp), signal);
-      // At most MAX_UNACKED frames wait for the window, so bitmaps never pile up.
-      const waitFrom = performance.now();
-      await s.acks.ready(signal);
-      const ackMs = performance.now() - waitFrom;
+  await playFrames(video, {
+    signal,
+    from: at >= 0.995 ? 0 : Math.max(0, at) * video.duration,
+    maxSide: PLAY_MAX,
+    // At most MAX_UNACKED frames wait for the window, so bitmaps never pile up.
+    ready: () => s.acks.ready(signal),
+    show: async (f, speed) => {
       const bitmap = await frameBitmap(f.value);
       if (signal.aborted) return bitmap.close();
-      post({ type: "play-frame", reqId, bitmap, t: f.timestamp, speed: clock.rate }, [bitmap]);
+      post({ type: "play-frame", reqId, bitmap, t: f.timestamp, speed }, [bitmap]);
       s.acks.sent();
-      const now = performance.now();
-      clock.shown(now, got - lastPost + ackMs);
-      lastPost = lastShown = now;
-    }
-    if (signal.aborted) return;
-    if (!count && !from) throw new Error("No frames to play");
-    // Round again from the start.
-    from = 0;
+    },
+  });
+}
+
+const syphon = new SyphonLink({
+  push: (id, img, t) => feedOf(id).push(img, t),
+  drop: (id) => {
+    dropFeed(id);
+  },
+  // Waits its turn behind a preview in progress, whose results it then finds in the cache.
+  recording: (id) => !!cameras.get(id)?.recording,
+  value: (graph, scope, id, full) => {
+    const mine = queue.then(() => syphonValue(graph, scope, id, full));
+    queue = mine.then(
+      () => undefined,
+      () => undefined,
+    );
+    return mine;
+  },
+  changed: () => post({ type: "live-frame" }),
+  status: (scope, id, text) => post({ type: "syphon-status", scope, id, text }),
+  lost: () => post({ type: "syphon-lost" }),
+});
+// Inputs that were only kept for a recording can go once it has really ended.
+Feed.onRecorded = () => syphon.resync();
+
+/**
+ * What a Syphon Out node is fed. Jobs give their last render, as in the live preview; with `full`
+ * everything else is made again at full size, which a still needs (a video's frames always are).
+ */
+async function syphonValue(graph: Graph, scope: string, id: string, full: boolean) {
+  const opts = { registry: REGISTRY, cache, converters: CONVERTERS, scope };
+  let results = await evaluate(graph, { ...opts, ctx: { mode: "preview", assets, cameras, scope } });
+  if (full) {
+    const jobs = new Map([...results].filter(([n]) => REGISTRY.get(graph.nodes.find((x) => x.id === n)?.type ?? "")?.kind === "job"));
+    results = await evaluate(graph, { ...opts, given: jobs, ctx: { mode: "render", assets, cameras, scope } });
   }
+  const r = results.get(id);
+  const value = r?.outputs.image;
+  // A recording made from a live input is a video like any other: only its own frames are live.
+  return { value, error: r?.error, live: value?.kind === "video" && !(value.duration > 0) && graph.nodes.some((n) => REGISTRY.get(n.type)?.live) };
 }
 
 /** Pictures in the timeline's filmstrip: enough to tell the scenes apart, few enough to decode in a moment. */
 const STRIP_THUMBS = 24;
 let stripAbort = new AbortController();
+
+/** The whole text of each node's last result, keyed `scope:id`: updates only carry the first TEXT_MAX characters. */
+const lastText = new Map<string, string>();
+const TEXT_MAX = 20_000;
 
 const imageBitmap = (img: ImageValue) => createImageBitmap(new ImageData(img.data as Uint8ClampedArray<ArrayBuffer>, img.width, img.height));
 
@@ -684,6 +771,8 @@ async function run(reqId: number, mode: "preview" | "render", graph: Graph, scop
   } catch (err) {
     await Promise.all(pending);
     post({ type: "done", reqId, mode, error: err instanceof Error ? err.message : String(err) });
+  } finally {
+    if (mode === "render") Feed.stopped = false;
   }
 }
 
@@ -729,6 +818,11 @@ async function report(
         post({ type: "node", reqId, mode, scope, id, status, thumb: true, bitmap, size: { width: img.width, height: img.height } }, [bitmap]);
       })
       .catch(() => undefined);
+  lastText.delete(sent);
+  const cut = (text: string) => {
+    lastText.set(sent, text);
+    return text.length > TEXT_MAX ? `${text.slice(0, TEXT_MAX)}\n…` : text;
+  };
   if (first?.kind === "video") {
     const v = first;
     // A list of files (Split into clips) has no picture size of its own.
@@ -745,9 +839,9 @@ async function report(
   }
   if (first?.kind === "grid" && changed) first = gridToImage(first);
   if (first?.kind === "image") await sendImage(first);
-  else if (first?.kind === "text") msg.text = first.text.length > 20000 ? first.text.slice(0, 20000) + "\n…" : first.text;
+  else if (first?.kind === "text") msg.text = cut(first.text);
   if (msg.text === undefined && outputs.text?.kind === "text") {
-    msg.text = outputs.text.text.length > 20000 ? outputs.text.text.slice(0, 20000) + "\n…" : outputs.text.text;
+    msg.text = cut(outputs.text.text);
   }
   else if (first?.kind === "audio") {
     msg.info = first.about ?? [first.name, first.duration ? `${first.duration.toFixed(1)} s` : "", kb(first.bytes.byteLength)].filter(Boolean).join(" · ");

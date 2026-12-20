@@ -33,8 +33,8 @@ import { probeVideo, processVideo, type VideoInfo } from "../../../media/src/eng
 import { VIDEO_CONTAINERS, type QualityLevel, type VideoCodecChoice, type VideoContainer, type VideoJob } from "../../../media/src/engine/types";
 import type { AudioValue, Bytes, DiskMedia, FileValue, FrameItem, FrameOptions, ImageValue, MediaFile, Params, RunContext, Value, VideoValue } from "../runtime/types";
 import { flattenOnBlack, gifFrame, hasTransparency } from "./alpha";
-import { asBlob, fromBytes, fromDisk, scratchUrl } from "./bytes";
-import { clipNames } from "./clips";
+import { fromBytes, fromDisk, scratchUrl } from "./bytes";
+import { clipNames, gifDelay, paced } from "./clips";
 import { PREVIEW_MAX } from "./file";
 import { scaleImage } from "./image";
 import { audioArgs, encodersFor, fileEncodeArgs, rawEncodeArgs, type Encoder, type NativeCodec, type ProresProfile, type TimeRange } from "./ffmpeg-video";
@@ -141,7 +141,8 @@ async function* fileFrames(f: MediaFile, signal?: AbortSignal, range?: TimeRange
         const at = Math.max(0, t) / speed;
         // Decoded anyway (later frames need it), but not drawn or handed on.
         if (opts.skipTo && at < opts.skipTo()) continue;
-        yield { value: sampleToImage(sample, opts.maxSide), timestamp: at, duration: sample.duration / speed };
+        const end = Math.min(sample.timestamp + sample.duration, range?.end ?? Infinity);
+        yield { value: sampleToImage(sample, opts.maxSide), timestamp: at, duration: (end - Math.max(start, sample.timestamp)) / speed };
       } finally {
         sample.close();
       }
@@ -254,8 +255,10 @@ function estimateFps(f: MediaFile): Promise<number> {
       const input = new Input({ source: inputSourceFor(f), formats: ALL_FORMATS });
       try {
         const track = await input.getPrimaryVideoTrack();
-        const stats = await track?.computePacketStats(60);
-        return stats ? Math.round(stats.averagePacketRate * 100) / 100 : 0;
+        // Infer the source clock even when the file only stores whole milliseconds.
+        const stats = await track?.computeFrameRateMetrics();
+        if (!stats || stats.probedPacketCount < 2) return 0;
+        return stats.frameRateIsConstant ? stats.bestGuessFrameRate : stats.averageFrameRate;
       } catch {
         return 0;
       } finally {
@@ -308,22 +311,6 @@ const formatFor = (c: Exclude<VideoContainer, "gif">, streamed = false): OutputF
   : c === "mov" ? new MovOutputFormat({ fastStart: streamed ? false : "in-memory" })
   : c === "webm" ? new WebMOutputFormat()
   : new MkvOutputFormat();
-
-/** Keeps frames at most `fps` per second (0 keeps them all). */
-async function* paced(frames: AsyncIterable<FrameItem>, fps: number): AsyncGenerator<FrameItem> {
-  let next = -Infinity;
-  let first: number | undefined;
-  for await (const f of frames) {
-    first ??= f.timestamp;
-    const t = f.timestamp - first;
-    if (fps > 0) {
-      if (t + 1e-6 < next) continue;
-      // Avoid bursting frames after a timestamp stall/gap.
-      next = next === -Infinity ? 1 / fps : Math.max(next + 1 / fps, t + 1 / fps);
-      yield { ...f, timestamp: t, duration: 1 / fps };
-    } else yield { ...f, timestamp: t };
-  }
-}
 
 /** The codecs to try, in order: the chosen one, or the format's preferred list. */
 function codecsFor(format: OutputFormat, container: Exclude<VideoContainer, "gif">, choice: VideoCodecChoice): VideoCodec[] {
@@ -471,7 +458,7 @@ async function encodeGif(v: VideoValue, fps: number, progress: ((f: number, l?: 
   const gif = GIFEncoder();
   let n = 0;
   let size: { w: number; h: number } | undefined;
-  for await (const f of paced(v.frames(signal), fps || 12)) {
+  for await (const f of paced(v.frames(signal), fps || 12, true)) {
     if (signal?.aborted) throw new Error("Cancelled");
     // gifenc builds the whole file in memory: stop before it takes gigabytes.
     if (n >= GIF_MAX_FRAMES || gif.bytesView().byteLength > GIF_MAX_BYTES) throw new Error("GIFs this long don't work well: use MP4 or WebM");
@@ -482,7 +469,7 @@ async function encodeGif(v: VideoValue, fps: number, progress: ((f: number, l?: 
     // Every frame clears to see-through before the next, so transparent pixels never show the frame before.
     gif.writeFrame(index, size.w, size.h, {
       palette,
-      delay: Math.round(f.duration * 1000),
+      delay: gifDelay(f),
       transparent: transparentIndex !== undefined,
       transparentIndex,
       dispose: 2,
@@ -556,7 +543,7 @@ async function nativeFromFrames(tools: NativeTools, v: VideoValue, e: Encoder, j
   let n = 0;
   let ended = false;
   try {
-    for await (const f of paced(v.frames(ctx.signal), rate)) {
+    for await (const f of paced(v.frames(ctx.signal), rate, true)) {
       if (ctx.signal?.aborted) throw new Error("Cancelled");
       const img = frameImage(f.value);
       if (!stream || !size) {
@@ -752,6 +739,35 @@ export async function encodeVideo(v: VideoValue, params: Params, ctx: RunContext
   return file(await finishMp4(r.data, container, ctx, r.streamed));
 }
 
+/** Quick actions can seek in the original file. After effects or a speed change,
+ * make a temporary file from the actual frames, which already include the trim. */
+export async function withQuickInput<T>(
+  v: VideoValue,
+  ctx: RunContext,
+  audio: boolean,
+  keepAlpha: boolean,
+  run: (source: MediaFile, duration: number, hasAudio: boolean, range?: TimeRange) => Promise<T>,
+): Promise<T> {
+  if (v.origin && v.of === "image") return run(v.origin, v.duration, !!v.audioSource, v.range);
+  const alpha = keepAlpha && hasTransparency(frameImage(v.poster).data);
+  const format = alpha ? { container: "mov", codec: "prores", prores: "4444" } : { container: "mp4", codec: "avc" };
+  const first = { ...ctx, progress: (f: number) => ctx.progress?.(f, "Encoding video frames") };
+  const result = await encodeVideo(v, { ...format, quality: "very-high", audio }, first);
+  const file = result.file as FileValue;
+  try {
+    const source = encodedMedia(file);
+    const i = isDisk(source) ? await probeDisk(source) : await probeVideo(source);
+    return await run(source, i.duration, i.hasAudio);
+  } finally {
+    discard(file.data);
+  }
+}
+
+function encodedMedia(f: FileValue): MediaFile {
+  return f.data.in === "disk" ? diskMedia(f.data.path, f.data.size, f.name, f.mime)
+    : new File([f.data.bytes as Uint8Array<ArrayBuffer>], f.name, { type: f.mime });
+}
+
 /**
  * Split into clips for a video: one Encode video per part. An untouched file is cut
  * straight from the file; frames after image nodes are encoded once first, then cut.
@@ -772,7 +788,7 @@ export async function splitVideo(v: VideoValue, ranges: (duration: number) => Ti
     const r = await encodeVideo(v, { container: "mp4", quality: "very-high", audio: true, name: "whole" }, first);
     const f = (whole = r.file as FileValue);
     // On disk it's read where it is, a range at a time, and ffmpeg cuts it by its path.
-    source = f.data.in === "disk" ? diskMedia(f.data.path, f.data.size, f.name, f.mime) : new File([await asBlob(f.data)], f.name, { type: f.mime });
+    source = encodedMedia(f);
     const i = await info(source);
     span = { start: 0, end: i.duration };
     sound = i.hasAudio ? source : undefined;

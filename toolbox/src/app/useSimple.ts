@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import type { Edge } from "@xyflow/react";
+import { attachFixedFiles, loadFixedFiles } from "../custom-workflows";
 import type { DroppedPayload } from "../drop-match";
 import { legacyIdsFor, newId, resolveWorkflowId, WORKFLOWS, type Workflow } from "../graphs";
 import { REGISTRY } from "../nodes";
@@ -152,7 +153,9 @@ export function useSimple(flash: Flash, active: boolean, workflows: Workflow[] =
   const remember = useCallback(
     (w: Workflow, list: ToolFlowNode[], folderPicked: string | undefined, mode: InputKind) => {
       try {
-        storage()?.setItem(settingsKey(w.id), JSON.stringify(settingsOf(w.form, (i) => list[i]?.data.params, folderPicked, mode)));
+        const settings = settingsOf(w.form, (i) => list[i]?.data.params, folderPicked, mode,
+          (i, key) => REGISTRY.get(list[i]?.data.type)?.params.find((d) => d.key === key));
+        storage()?.setItem(settingsKey(w.id), JSON.stringify(settings));
       } catch {
         /* storage full or unavailable: the settings last until the app closes */
       }
@@ -212,11 +215,16 @@ export function useSimple(flash: Flash, active: boolean, workflows: Workflow[] =
     [form, inputMode, nodes, workflow],
   );
 
+  const opening = useRef(0);
   const openWithPayload = useCallback(
-    (rawId: string, payload?: DroppedPayload, explicitMode?: InputMode) => {
+    async (rawId: string, payload?: DroppedPayload, explicitMode?: InputMode) => {
       const resolved = resolveWorkflowId(rawId);
       const w = workflows.find((x) => x.id === resolved.id);
       if (!w) return;
+      const request = ++opening.current;
+      const fixed = w.fileKey ? await loadFixedFiles(w.fileKey).catch(() => null) : [];
+      if (request !== opening.current) return;
+      if (!fixed) return flash("Could not load this tool’s files. Pin it again.");
       const g = w.build();
       const saved = loadSavedSettings(w.id);
       const modes = availableInputModes(w.form, isDesktop);
@@ -245,6 +253,14 @@ export function useSimple(flash: Flash, active: boolean, workflows: Workflow[] =
       let initialBytes = 0;
       let initialFiles: File[] = [];
       given.current.clear();
+      attachFixedFiles(g, fixed, (file, nodeId) => {
+        const id = newId("a");
+        client.addAsset(id, file);
+        const list = given.current.get(nodeId) ?? [];
+        list.push(file);
+        given.current.set(nodeId, list);
+        return id;
+      });
       if (payload && input) {
         if (payload.kind === "link") {
           if (actualMode === "link") initialLink = payload.url;
@@ -301,12 +317,13 @@ export function useSimple(flash: Flash, active: boolean, workflows: Workflow[] =
       r.setOutputs([]);
       onOpened?.(w.id);
     },
-    [clearRuntime, client, onOpened, r, setParams, workflows],
+    [clearRuntime, client, flash, onOpened, r, setParams, workflows],
   );
 
   const open = useCallback((id: string) => openWithPayload(id), [openWithPayload]);
 
   const close = useCallback(() => {
+    opening.current++;
     if (r.recording) {
       client.stopRecording();
       webcams.stopRecording();
@@ -489,7 +506,8 @@ export function useSimple(flash: Flash, active: boolean, workflows: Workflow[] =
   }, [inputMode, nodes, remember, workflow]);
 
   const inputParams = nodes.find((n) => n.id === inputId)?.data.params;
-  const missing = form ? inputProblem(inputMode, inputParams, link) : undefined;
+  const usesText = !form || inputMode !== "text" || types[form.input.node] !== "input.qr" || inputParams?.content === "text";
+  const missing = form && usesText ? inputProblem(inputMode, inputParams, link) : undefined;
 
   // Visual Timeline & Playback: dormant (`enabled: false`) unless this workflow has a temporal node with loaded input.
   const timelineNodeId = useMemo(() => {
@@ -582,6 +600,7 @@ export function useSimple(flash: Flash, active: boolean, workflows: Workflow[] =
     forgetDone,
     inputId,
     inputParams,
+    usesText,
     inputBytes,
     givenFiles,
     reorderInputFiles,

@@ -2,6 +2,7 @@
 // videos, sounds or PDFs: on Render everything after the folder node runs once per file, and Save
 // writes one file for each, named after it (one from a sub-folder into the same sub-folder).
 // A file that fails doesn't stop the others, and with Only new files it's still new next time.
+import "../hidden.mjs";
 import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readdirSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";

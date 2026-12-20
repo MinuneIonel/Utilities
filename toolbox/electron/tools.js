@@ -9,6 +9,7 @@ import { chmod, copyFile, link, mkdir, mkdtemp, readFile, readdir, rename, rm, s
 import { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
+import { cancelModel } from "./models.js";
 import { validateToolArgs } from "./tool-policy.js";
 
 const exe = (name) => (process.platform === "win32" ? `${name}.exe` : name);
@@ -348,6 +349,7 @@ export function registerTools(isAllowed, scratchFolder) {
     stdin?.end();
   });
   ipcMain.handle("tool-cancel", (_e, id) => {
+    cancelModel(id);
     if (!activeCalls.has(id) && !jobs.has(id) && !streams.has(id)) return;
     stopped.add(id);
     cancelled.add(id);

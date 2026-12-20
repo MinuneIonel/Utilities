@@ -23,22 +23,29 @@ export const mediaSize = (f: MediaFile): number => f.size;
 /** A disk file as a file value's bytes (still on disk). */
 export const bytesOfDisk = (f: DiskMedia): Bytes => fromDisk(f.path, f.size);
 
-/** Something kept per file: a Blob by identity (and dropped with it), a disk file by its path. */
+/** Scratch paths are unique. A folder entry can be replaced at the same path. */
+export type FolderMedia = DiskMedia & { mtimeMs: number };
+const version = (f: DiskMedia & { mtimeMs?: number }) => `${f.size}:${f.mtimeMs ?? ""}`;
+
+/** Something kept per file: a Blob by identity, a disk file by path and version. */
 export class MediaCache<V> {
   private blobs = new WeakMap<Blob, V>();
-  private paths = new Map<string, V>();
+  private paths = new Map<string, { version: string; value: V }>();
 
   get(f: MediaFile): V | undefined {
-    return isDisk(f) ? this.paths.get(f.path) : this.blobs.get(f);
+    if (!isDisk(f)) return this.blobs.get(f);
+    const entry = this.paths.get(f.path);
+    return entry?.version === version(f) ? entry.value : undefined;
   }
 
   set(f: MediaFile, v: V) {
-    if (isDisk(f)) this.paths.set(f.path, v);
+    // Drop old sound and thumbnails when a file is replaced.
+    if (isDisk(f)) this.paths.set(f.path, { version: version(f), value: v });
     else this.blobs.set(f, v);
   }
 
   delete(f: MediaFile) {
-    if (isDisk(f)) this.paths.delete(f.path);
-    else this.blobs.delete(f);
+    if (!isDisk(f)) this.blobs.delete(f);
+    else if (this.paths.get(f.path)?.version === version(f)) this.paths.delete(f.path);
   }
 }

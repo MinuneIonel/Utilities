@@ -4,6 +4,7 @@
 // files) on the canvas. Every workflow's form fits its graph and never says "Render" or "node";
 // settings come back after a restart; typing a link downloads nothing; and a profile that already
 // has an autosaved graph opens in Graph view.
+import "../hidden.mjs";
 import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";

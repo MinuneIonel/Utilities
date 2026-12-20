@@ -3,7 +3,7 @@
 // when the page is loaded with ?headless=1. The main process prints what this reports and exits.
 import { doneKey, splitSub } from "./folder-input";
 import { readGraph } from "./graphs";
-import { prepareRun, nodeLabel, progressStep, RunError, type NodeInfo, type RunRequest, type RunResult } from "./headless-plan";
+import { completedFolders, emptyRun, saveBatch, prepareRun, nodeLabel, progressStep, RunError, type NodeInfo, type RunRequest, type RunResult } from "./headless-plan";
 import { REGISTRY } from "./nodes";
 import { bridge, saveFile, type ExistsPolicy } from "./platform";
 import { readGraphFiles } from "./app/read-files";
@@ -27,10 +27,12 @@ async function run(req: RunRequest, log: (line: string) => void): Promise<RunRes
   } catch (e) {
     return { code: e instanceof RunError ? e.code : 2, error: (e as Error).message, files };
   }
+  const isSave = (type: string) => !!REGISTRY.get(type)?.saves;
   const label = (id: string) => nodeLabel(graph, id, info);
   const SCOPE = "run";
 
   // Each node's progress, as lines: started, every 10%, done or failed.
+  const waiting = new Map<string, string>();
   const failed = new Map<string, string>();
   const shown = new Map<string, number>();
   const client = new RuntimeClient(
@@ -39,6 +41,7 @@ async function run(req: RunRequest, log: (line: string) => void): Promise<RunRes
       if (u.mode !== "render" || u.thumb) return;
       if (u.status === "running") log(`[${label(u.id)}] started`);
       else if (u.status === "ok") log(`[${label(u.id)}] done in ${seconds(u.ms)}`);
+      else if (u.status === "waiting" && u.error) waiting.set(u.id, u.error);
       else if (u.status === "error") {
         failed.set(u.id, u.error ?? "failed");
         log(`[${label(u.id)}] failed: ${u.error ?? ""}`);
@@ -68,30 +71,40 @@ async function run(req: RunRequest, log: (line: string) => void): Promise<RunRes
   const byNode = new Map<string, typeof result.files>();
   for (const f of result.files) byNode.set(f.nodeId, [...(byNode.get(f.nodeId) ?? []), f]);
   let saveError = "";
+  const completed = new Set<typeof result.files[number]>();
+  const used = new Set<string>();
   for (const [nodeId, list] of byNode) {
     const node = graph.nodes.find((n) => n.id === nodeId);
     const folder = String(node?.params.folder ?? "");
-    const own = [...(Array.isArray(node?.params.lastSaved) ? (node.params.lastSaved as string[]) : []), ...(req.own?.[nodeId] ?? [])];
-    const opts = { exists: (node?.params.exists as ExistsPolicy | undefined) ?? "replace-own", own };
+    const next = saveBatch(folder, req.own?.[nodeId] ?? node?.params.lastSaved, used);
+    const exists = (node?.params.exists as ExistsPolicy | undefined) ?? "replace-own";
     for (const f of list) {
       try {
         const { sub, base } = splitSub(f.name);
-        const r = await saveFile(base, f.mime, f.data, folder, sub && folder ? { ...opts, sub } : opts);
-        if (r) files.push({ nodeId, path: r.path, kept: r.kept });
+        const r = await saveFile(base, f.mime, f.data, folder, { exists, ...next(f.name), sub });
+        if (!r) throw new Error("Save cancelled");
+        completed.add(f);
+        if (!r.kept) used.add(r.path.replace(/\\/g, "/"));
+        if (r.edited) log(`Kept your edited version and saved ${r.path}`);
+        files.push({ nodeId, path: r.path, kept: r.kept });
       } catch (e) {
         saveError ||= `${label(nodeId)}: ${(e as Error).message.replace(/^Error invoking remote method '[^']+': (Error: )?/, "")}`;
       }
     }
   }
-  if (files.length > 0 && result.folders?.length) {
-    for (const f of result.folders) await client.markDone(SCOPE, f.nodeId, f.done).catch(() => undefined);
+  for (const f of completedFolders(graph, result, completed, isSave)) {
+    await client.markDone(SCOPE, f.nodeId, f.done).catch(() => undefined);
   }
 
   const first = [...failed][0];
   if (first) return { code: 1, error: `${label(first[0])}: ${first[1]}`, files };
   if (result.error) return { code: 1, error: result.error, files };
   if (saveError) return { code: 1, error: saveError, files };
-  if (!result.files.length) return { code: 1, error: "Nothing was saved: the graph has no Save node with something wired into it.", files };
+  if (!result.files.length) {
+    const reason = emptyRun(graph, waiting, isSave);
+    if (reason.notice) log(reason.notice);
+    else return { code: 1, error: reason.error, files };
+  }
   return { code: 0, files };
 }
 

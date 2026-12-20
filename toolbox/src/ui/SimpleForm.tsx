@@ -7,7 +7,7 @@ import type { CropPercent } from "../crop-math";
 import { REGISTRY } from "../nodes";
 import { bridge, copyKindForName, copyOutputItem, copyPlainText, isDesktop } from "../platform";
 import type { ParamDef } from "../runtime/types";
-import { availableInputModes, formProblems, LOOK_PARAMS } from "../simple-form";
+import { availableInputModes, copyResultText, formProblems, LOOK_PARAMS } from "../simple-form";
 import { CompareSlider } from "./CompareSlider";
 import { CropOverlay } from "./CropOverlay";
 import { Field } from "./Inspector";
@@ -198,6 +198,7 @@ export function SimpleForm({ s, message, onOpenAsGraph }: { s: Simple; message: 
   const [comparing, setComparing] = useState(false);
   const [cropMode, setCropMode] = useState(s.workflow?.id === "resize-crop-image");
   const [timelineCollapsed, setTimelineCollapsed] = useState(false);
+  const [copying, setCopying] = useState(false);
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const w = s.workflow!;
   const form = w.form;
@@ -246,19 +247,25 @@ export function SimpleForm({ s, message, onOpenAsGraph }: { s: Simple; message: 
     }
   };
 
-  const handleCopyPreviewText = async (text: string) => {
-    try {
-      if (await copyPlainText(text)) {
-        markCopied("preview-text");
-        s.flash("Copied to clipboard", 2500);
-      }
-    } catch {
-      s.flash("Couldn't copy text", 3000);
-    }
+  const handleCopyPreviewText = async () => {
+    setCopying(true);
+    const ok = s.previewId && await copyResultText(s.client, s.previewId, copyPlainText);
+    setCopying(false);
+    markCopied(ok ? "preview-text" : "copy-failed");
+    s.flash(ok ? "Copied to clipboard" : "Couldn't copy text", 3000);
   };
 
   const totalOutBytes = s.outputs.reduce((sum, o) => sum + o.bytes, 0);
   const batchDelta = s.outputs.length > 1 ? sizeDelta(s.inputBytes, totalOutBytes) : null;
+
+  // Older pins may have relied on a stored password without exposing a way to re-enter it.
+  const fields = [...form.fields];
+  s.nodes.forEach(({ data }, node) => {
+    const def = REGISTRY.get(data.type);
+    if (!def || fields.some((f) => f.node === node && (f.param === "password" || f.param === "owner"))) return;
+    const password = def.params.find((p) => p.kind === "text" && p.secret && p.key === "password");
+    if (password && (def.visible?.(password.key, data.params) ?? true)) fields.push({ node, param: password.key });
+  });
 
   const field = (f: (typeof form.fields)[number]) => {
     const n = s.nodes[f.node];
@@ -270,7 +277,7 @@ export function SimpleForm({ s, message, onOpenAsGraph }: { s: Simple; message: 
     const set = (v: unknown) => s.setField(f.node, f.param, v);
     const label = f.label ?? pd.label;
     if (pd.kind === "custom") return LOOK_PARAMS.has(`${def.type}:${f.param}`) ? <LookField key={`${f.node}.${f.param}`} label={label} value={n.data.params[f.param]} set={set} /> : null;
-    return <Field key={`${f.node}.${f.param}`} def={{ ...pd, label } as ParamDef} value={n.data.params[f.param]} set={set} facts={s.runtime[n.id]?.facts} params={n.data.params} />;
+    return <Field key={`${n.id}.${f.param}`} def={{ ...pd, label } as ParamDef} value={n.data.params[f.param]} set={set} facts={s.runtime[n.id]?.facts} params={n.data.params} />;
   };
 
   return (
@@ -293,7 +300,7 @@ export function SimpleForm({ s, message, onOpenAsGraph }: { s: Simple; message: 
         </p>
       )}
 
-      <section className="simple-section">
+      {s.usesText && <section className="simple-section">
         <div className="simple-section-head">
           <h2>{s.inputMode === "folder" ? "Your folder" : (form.input.label ?? "Your file")}</h2>
           {hasFolderSwitch && (
@@ -322,12 +329,12 @@ export function SimpleForm({ s, message, onOpenAsGraph }: { s: Simple; message: 
           )}
         </div>
         <InputArea s={s} />
-      </section>
+      </section>}
 
-      {form.fields.length > 0 && (
+      {fields.length > 0 && (
         <section className="simple-section simple-fields">
           <h2>Settings</h2>
-          {form.fields.map(field)}
+          {fields.map(field)}
         </section>
       )}
 
@@ -367,9 +374,10 @@ export function SimpleForm({ s, message, onOpenAsGraph }: { s: Simple; message: 
                   <button
                     type="button"
                     className="icon"
-                    onClick={() => void handleCopyPreviewText(preview.text!)}
+                    disabled={busy || copying}
+                    onClick={() => void handleCopyPreviewText()}
                   >
-                    {copiedId === "preview-text" ? "Copied" : "Copy text"}
+                    {copying ? "Copying…" : copiedId === "preview-text" ? "Copied" : copiedId === "copy-failed" ? "Copy failed" : "Copy text"}
                   </button>
                 )}
               </div>

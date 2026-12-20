@@ -2,6 +2,7 @@
 // PNGs through Several images → Dither → Save (PNG sequence), GIF, WebM and MP4, then decodes
 // what Save wrote with ffmpeg and checks the corners stayed see-through.
 //   node test/e2e/alpha.mjs     (on Linux under xvfb-run)
+import "../hidden.mjs";
 import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
