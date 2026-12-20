@@ -9,6 +9,7 @@
 #import <Syphon/SyphonServerBase.h>
 #import <Syphon/SyphonServerDirectory.h>
 #import <Syphon/SyphonSubclassing.h>
+#include <exception>
 #include <map>
 #include <vector>
 #define NAPI_VERSION 8
@@ -32,13 +33,17 @@ static const size_t kMaxSide = 16384;
 /** Copies an RGBA picture (top row first) into the surface: BGRA, bottom row first, premultiplied. */
 - (BOOL)send:(const uint8_t *)rgba width:(size_t)w height:(size_t)h {
   self.hasFrame = NO;
+  try {
+    _scratch.resize(w * h * 4);
+  } catch (const std::exception &) {
+    return NO;  // No memory for a picture this big right now.
+  }
   IOSurfaceRef s = [self newSurfaceForWidth:w height:h options:nil];
   if (!s) return NO;
   BOOL ok = IOSurfaceLock(s, 0, NULL) == kIOReturnSuccess;
   if (ok) {
     vImage_Buffer from = {(void *)rgba, h, w, w * 4};
     // Worked out beside the surface: an app reading it right now must never see a half-converted picture.
-    _scratch.resize(w * h * 4);
     vImage_Buffer mid = {_scratch.data(), h, w, w * 4};
     vImage_Buffer to = {IOSurfaceGetBaseAddress(s), h, w, IOSurfaceGetBytesPerRow(s)};
     const uint8_t order[4] = {2, 1, 0, 3};

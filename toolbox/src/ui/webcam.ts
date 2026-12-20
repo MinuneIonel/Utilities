@@ -132,6 +132,7 @@ export class Webcams {
     cam.stream?.getTracks().forEach((t) => t.stop());
     cam.video.srcObject = null;
     this.cams.delete(id);
+    this.client.camGone(id);
   }
 
   closeAll() {

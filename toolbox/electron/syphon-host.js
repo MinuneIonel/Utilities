@@ -11,7 +11,24 @@ const IDLE = 200;
 const REPEAT = 500;
 
 /** Sources that stopped answering but are still listed: an app that crashed never takes its name off the list. */
-const dead = new Set();
+const dead = new Map();
+/** It's left alone for a while, longer each time, in case it does come back. */
+function failed(uuid) {
+  const wait = Math.min(60_000, (dead.get(uuid)?.wait ?? 2500) * 2);
+  dead.set(uuid, { wait, until: Date.now() + wait });
+}
+const resting = (uuid) => (dead.get(uuid)?.until ?? 0) > Date.now();
+
+/** Starts an output, or tries again (at most every second) when that failed before. */
+function serve(o) {
+  if (o.server || Date.now() - o.tried < 1000) return;
+  o.tried = Date.now();
+  try {
+    o.server = native.createServer(o.name);
+  } catch {
+    // Its frames are answered with an error, which its card shows.
+  }
+}
 
 const links = new Set();
 const label = (s) => (s.app && s.name ? `${s.app}: ${s.name}` : s.app || s.name || "Unnamed");
@@ -21,7 +38,7 @@ function connect(port) {
   links.add(link);
   port.on("message", (e) => handle(link, e.data));
   port.on("close", () => {
-    for (const o of link.outs.values()) native.stopServer(o.server);
+    for (const o of link.outs.values()) if (o.server) native.stopServer(o.server);
     for (const i of link.ins.values()) if (i.client) native.stopClient(i.client);
     links.delete(link);
   });
@@ -32,28 +49,25 @@ function connect(port) {
 function handle(link, m) {
   const { port, outs, ins } = link;
   if (m.t === "out") {
-    const o = outs.get(m.id);
-    if (o) native.renameServer(o.server, m.name);
-    else {
-      try {
-        outs.set(m.id, { server: native.createServer(m.name), last: 0 });
-      } catch {
-        // The frames that follow are answered with an error, which its card shows.
-      }
-    }
+    const o = outs.get(m.id) ?? { server: 0, name: m.name, last: 0, tried: 0 };
+    outs.set(m.id, o);
+    o.name = m.name;
+    if (o.server) native.renameServer(o.server, m.name);
+    else serve(o);
   } else if (m.t === "frame") {
     const o = outs.get(m.id);
-    let error = o ? undefined : "Couldn't start a Syphon output";
+    if (o) serve(o);
+    let error = o?.server ? undefined : "Couldn't start a Syphon output";
     try {
-      if (o && !native.publish(o.server, m.data, m.width, m.height)) error = "Syphon couldn't take this frame";
+      if (o?.server && !native.publish(o.server, m.data, m.width, m.height)) error = "Syphon couldn't take this frame";
     } catch (e) {
       error = e.message;
     }
     if (o) o.last = error ? 0 : Date.now();
-    port.postMessage({ t: "sent", id: m.id, receivers: !!o && native.hasClients(o.server), error });
+    port.postMessage({ t: "sent", id: m.id, receivers: !!o?.server && native.hasClients(o.server), error });
   } else if (m.t === "out-stop") {
     const o = outs.get(m.id);
-    if (o) native.stopServer(o.server);
+    if (o?.server) native.stopServer(o.server);
     outs.delete(m.id);
   } else if (m.t === "in") {
     const i = ins.get(m.id);
@@ -79,7 +93,9 @@ function wake() {
 
 function tick() {
   native.pump();
-  const servers = native.servers().filter((s) => !dead.has(s.uuid));
+  const all = native.servers();
+  for (const uuid of dead.keys()) if (!all.some((s) => s.uuid === uuid)) dead.delete(uuid);
+  const servers = all.filter((s) => !resting(s.uuid));
   const listed = JSON.stringify(servers);
   const now = Date.now();
   let busy = false;
@@ -101,11 +117,11 @@ function tick() {
       if (i.client && !native.clientValid(i.client)) {
         native.stopClient(i.client);
         i.client = 0;
-        dead.add(i.uuid);
+        failed(i.uuid);
       }
       if (!i.client) {
         // Toolbox's own outputs are only taken when asked for by name: otherwise they'd feed themselves.
-        const s = servers.find((x) => (i.source ? label(x) === i.source : x.app !== "Toolbox") && !dead.has(x.uuid));
+        const s = servers.find((x) => (i.source ? label(x) === i.source : x.app !== "Toolbox") && !resting(x.uuid));
         if (s) {
           i.client = native.createClient(s.uuid);
           i.uuid = s.uuid;

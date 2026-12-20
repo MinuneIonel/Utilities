@@ -37,6 +37,8 @@ interface Line {
 }
 
 interface Out {
+  /** Sends a still once more, after Syphon refused it. */
+  again?: () => void;
   line: Line;
   scope: string;
   key: string;
@@ -46,6 +48,7 @@ interface Out {
 }
 
 const RETRY_MS = 400;
+const RETRY_FAILED_MS = 1500;
 /** The live preview runs at most this often (ms). */
 const PREVIEW_MS = 66;
 
@@ -194,6 +197,7 @@ export class SyphonLink {
           await ready();
           await show(value);
           line.since = 0;
+          o.again = () => void this.runOut(o, undefined, id, graph, max);
           this.report(o, id);
           // The Syphon process keeps announcing it; nothing more to do until the graph changes.
           return;
@@ -240,7 +244,13 @@ export class SyphonLink {
       if (m.t === "sent") o.line.acks.acked();
       const still = !o.line.since && o.line.receivers !== m.receivers;
       o.line.receivers = m.receivers;
-      if (m.t === "sent" && m.error) this.deps.status(o.scope, id, m.error);
+      if (m.t === "sent" && m.error) {
+        this.deps.status(o.scope, id, m.error);
+        // A video's next frame tries again by itself; a still has no next one.
+        const { again } = o;
+        o.again = undefined;
+        if (again) setTimeout(() => !o.abort.signal.aborted && again(), RETRY_FAILED_MS);
+      }
       else if (still) this.report(o, id);
     } else if (m.t === "in-frame") {
       const id = this.inputOf(m.id);

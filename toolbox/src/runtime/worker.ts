@@ -36,6 +36,7 @@ export type ToWorker =
   /** A recording is about to start on this camera, with or without sound. */
   | { type: "cam-rec"; id: string; sound: boolean }
   /** The microphone's recording, sent after Stop (none if recording it failed). */
+  | { type: "cam-gone"; id: string }
   | { type: "cam-audio"; id: string; blob?: Blob }
   /** Which native tools the desktop app has (none in a browser). */
   | { type: "tools"; ffmpeg: boolean; ytdlp: boolean; sips?: boolean; encoders?: string[]; hwaccels?: string[] }
@@ -177,6 +178,16 @@ class Feed implements CameraFeed {
   /** Who takes the frames: recordings (false) and what is only shown live (true). */
   private listeners = new Map<(f: FrameItem | null) => void, boolean>();
 
+  /** Called when its last recording has ended. */
+  static onRecorded?: () => void;
+  /** Stop was pressed: a recording that hasn't begun yet (its render was waiting) ends at once. */
+  static stopped = false;
+
+  /** A recording's sound is still on its way. */
+  get awaitsSound() {
+    return !!this.gotSound;
+  }
+
   get recording() {
     return [...this.listeners.values()].includes(false);
   }
@@ -220,7 +231,7 @@ class Feed implements CameraFeed {
     this.listeners.set(listener, live);
     // Something to show right away, even if the source is standing still.
     if (live && this.latest) listener({ value: this.latest, timestamp: performance.now() / 1000, duration: 1 / 30 });
-    if (signal?.aborted) listener(null);
+    if (signal?.aborted || (!live && Feed.stopped)) listener(null);
     signal?.addEventListener("abort", onAbort);
     let t0: number | undefined;
     try {
@@ -234,6 +245,7 @@ class Feed implements CameraFeed {
       }
     } finally {
       this.listeners.delete(listener);
+      if (!live && !this.recording) Feed.onRecorded?.();
       signal?.removeEventListener("abort", onAbort);
     }
   }
@@ -245,6 +257,16 @@ const feedOf = (id: string) => {
   if (!feed) cameras.set(id, (feed = new Feed()));
   return feed;
 };
+
+/** Its source has gone: a camera that closed, or a Syphon source. */
+function dropFeed(id: string) {
+  const feed = cameras.get(id);
+  if (!feed) return;
+  // A recording waits for the source to come back, or for Stop.
+  if (feed.recording || feed.awaitsSound) return void (feed.latest = undefined);
+  feed.stop(true);
+  cameras.delete(id);
+}
 
 /**
  * Marks this worker's tool and scratch-file ids. Simple view runs a second worker beside the
@@ -398,10 +420,12 @@ self.onmessage = (e: MessageEvent<ToWorker>) => {
     feedOf(msg.id).push(bitmapToImage(msg.bitmap), msg.t);
   } else if (msg.type === "cam-stop") {
     // The feeds stay: the microphone's sound is still on its way to them.
+    Feed.stopped = true;
     for (const f of cameras.values()) f.stop();
-    syphon.resync();
   } else if (msg.type === "cam-rec") {
     feedOf(msg.id).expectSound(msg.sound);
+  } else if (msg.type === "cam-gone") {
+    dropFeed(msg.id);
   } else if (msg.type === "cam-audio") {
     cameras.get(msg.id)?.setSound(msg.blob);
   } else if (msg.type === "play") {
@@ -511,6 +535,7 @@ self.onmessage = (e: MessageEvent<ToWorker>) => {
       stopPlay();
       stripAbort.abort();
       renderCancelled = false;
+      Feed.stopped = false;
       renderAbort = new AbortController();
     }
     queue = queue.then(() => run(msg.reqId, msg.mode, msg.graph, msg.scope));
@@ -598,12 +623,7 @@ async function playValue(s: PlaySession, v: Value, at: number) {
 const syphon = new SyphonLink({
   push: (id, img, t) => feedOf(id).push(img, t),
   drop: (id) => {
-    const feed = cameras.get(id);
-    if (!feed) return;
-    // A recording waits for the source to come back, or for Stop.
-    if (feed.recording) return void (feed.latest = undefined);
-    feed.stop(true);
-    cameras.delete(id);
+    dropFeed(id);
   },
   // Waits its turn behind a preview in progress, whose results it then finds in the cache.
   recording: (id) => !!cameras.get(id)?.recording,
@@ -619,6 +639,8 @@ const syphon = new SyphonLink({
   status: (scope, id, text) => post({ type: "syphon-status", scope, id, text }),
   lost: () => post({ type: "syphon-lost" }),
 });
+// Inputs that were only kept for a recording can go once it has really ended.
+Feed.onRecorded = () => syphon.resync();
 
 /**
  * What a Syphon Out node is fed. Jobs give their last render, as in the live preview; with `full`
@@ -741,6 +763,8 @@ async function run(reqId: number, mode: "preview" | "render", graph: Graph, scop
   } catch (err) {
     await Promise.all(pending);
     post({ type: "done", reqId, mode, error: err instanceof Error ? err.message : String(err) });
+  } finally {
+    if (mode === "render") Feed.stopped = false;
   }
 }
 
