@@ -8,7 +8,7 @@ import type { NodeDef, NodeFacts, NumberParam, ParamDef, Params } from "../runti
 import { fromLog, labelParts, LOG_STOPS, pctToSeconds, pickIndex, secondsToPct, sliderRange, toLog } from "./number-scale";
 import { RuntimeContext, type ToolFlowNode } from "./context";
 import { AsciiPanel } from "./AsciiPanel";
-import { listCameras, watchCameras } from "../cameras";
+import { listDevices, watchDevices, type DeviceKind } from "../cameras";
 import { DitherPanel } from "./DitherPanel";
 
 /** A text box that only applies its value on Enter (or blur for multiline) — for links that start downloads. */
@@ -408,36 +408,37 @@ export function Field({ def, value, set, facts, params, fallback }: { def: Param
       );
     }
     case "camera":
-      return <CameraField label={def.label} value={String(value ?? "")} set={set} />;
+    case "microphone":
+      return <DeviceField kind={def.kind} label={def.label} value={String(value ?? "")} set={set} />;
     case "custom":
       return null;
   }
 }
 
-/** The cameras this computer has right now; a chosen one that isn't connected stays chosen, for when it comes back. */
-function CameraField({ label, value, set }: { label: string; value: string; set: (v: string) => void }) {
-  const [cameras, setCameras] = useState<string[]>();
+/** The cameras or microphones this computer has right now; a chosen one that isn't connected stays chosen, for when it comes back. */
+function DeviceField({ kind, label, value, set }: { kind: DeviceKind; label: string; value: string; set: (v: string) => void }) {
+  const [names, setNames] = useState<string[]>();
   useEffect(() => {
     let gone = false;
-    const look = () => void listCameras().then((list) => !gone && setCameras(list.map((c) => c.label)));
+    const look = () => void listDevices(kind).then((list) => !gone && setNames(list.map((c) => c.label)));
     look();
-    const stop = watchCameras(look);
+    const stop = watchDevices(look);
     return () => {
       gone = true;
       stop();
     };
-  }, []);
+  }, [kind]);
   return (
     <div className="field">
       <Top label={label} />
       <select value={value} onChange={(e) => set(e.target.value)} aria-label={label}>
-        <option value="">Automatic</option>
-        {cameras?.map((c) => (
+        <option value="">{kind === "camera" ? "Automatic" : "System default"}</option>
+        {names?.map((c) => (
           <option key={c} value={c}>
             {c}
           </option>
         ))}
-        {value && !cameras?.includes(value) && <option value={value}>{cameras ? `${value} (not connected)` : value}</option>}
+        {value && !names?.includes(value) && <option value={value}>{names ? `${value} (not connected)` : value}</option>}
       </select>
     </div>
   );

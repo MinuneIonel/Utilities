@@ -134,7 +134,7 @@ export function useRuntime(nodes: ToolFlowNode[], edges: Edge[], flash: Flash, s
       .filter((n) => n.type === "input.webcam")
       .map((n): CamSpec => {
         const [w, h] = String(n.params.resolution || "1280x720").split("x").map(Number);
-        return { id: n.id, camera: String(n.params.camera ?? ""), width: w || 1280, height: h || 720, mirror: n.params.mirror !== false, sound: n.params.sound !== false };
+        return { id: n.id, camera: String(n.params.camera ?? ""), width: w || 1280, height: h || 720, mirror: n.params.mirror !== false, sound: n.params.sound !== false, mic: n.params.sound !== false ? String(n.params.mic ?? "") : "" };
       }),
   );
   useEffect(() => webcams.sync(active ? JSON.parse(camKey) : []), [active, camKey, webcams]);

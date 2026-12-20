@@ -103,8 +103,10 @@ export const webcam: NodeDef = {
     },
     { key: "mirror", label: "Mirror", kind: "toggle" },
     { key: "sound", label: "Record sound", kind: "toggle" },
+    { key: "mic", label: "Microphone", kind: "microphone" },
   ],
-  defaults: () => ({ camera: "", resolution: "1280x720", mirror: true, sound: true }),
+  defaults: () => ({ camera: "", resolution: "1280x720", mirror: true, sound: true, mic: "" }),
+  visible: (key, p) => key !== "mic" || p.sound !== false,
   kind: "frame",
   live: true,
   // Each new camera frame is a new input.

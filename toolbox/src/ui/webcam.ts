@@ -1,6 +1,6 @@
 // The window's side of Webcam nodes: cameras only exist here, so frames are
 // captured in the window and posted to the graph worker.
-import { camerasChanged, listCameras, watchCameras } from "../cameras";
+import { devicesChanged, listDevices, watchDevices } from "../cameras";
 import type { Graph } from "../runtime/types";
 import type { RuntimeClient } from "../runtime/client";
 
@@ -13,6 +13,8 @@ export interface CamSpec {
   mirror: boolean;
   /** Record the microphone too. */
   sound: boolean;
+  /** The microphone's name; "" for the system's default. */
+  mic: string;
 }
 
 interface Cam {
@@ -23,6 +25,8 @@ interface Cam {
   stopped: boolean;
   /** It couldn't open, or was unplugged: tried again when a camera is connected. */
   failed?: boolean;
+  /** The chosen microphone went away while the picture was in use, so the picture carried on alone. */
+  micLost?: boolean;
   recorder?: MediaRecorder;
 }
 
@@ -41,9 +45,10 @@ export class Webcams {
     private graph: () => Graph,
     private onError: (id: string, message: string) => void,
   ) {
-    this.unwatch = watchCameras(() => {
+    this.unwatch = watchDevices(async () => {
+      const mics = [...this.cams.values()].some((c) => c.micLost) ? (await listDevices("microphone")).map((m) => m.label) : [];
       for (const cam of [...this.cams.values()]) {
-        if (!cam.failed) continue;
+        if (!cam.failed && !(cam.micLost && !this.recording && mics.includes(cam.spec.mic))) continue;
         this.close(cam.spec.id);
         this.open(cam.spec);
       }
@@ -57,7 +62,7 @@ export class Webcams {
     const want = new Map(specs.map((s) => [s.id, s]));
     for (const [id, cam] of this.cams) {
       const s = want.get(id);
-      if (!s || s.camera !== cam.spec.camera || s.width !== cam.spec.width || s.height !== cam.spec.height || s.sound !== cam.spec.sound) this.close(id);
+      if (!s || s.camera !== cam.spec.camera || s.width !== cam.spec.width || s.height !== cam.spec.height || s.sound !== cam.spec.sound || s.mic !== cam.spec.mic) this.close(id);
       else cam.spec = s;
     }
     for (const s of specs) if (!this.cams.has(s.id)) this.open(s);
@@ -72,16 +77,27 @@ export class Webcams {
     const size = { width: { ideal: spec.width }, height: { ideal: spec.height } };
     // No microphone (or it was refused) still leaves the camera working, just silent.
     const media = navigator.mediaDevices;
+    // Never another device in place of the chosen one: that could show or record someone who didn't expect it.
+    const find = async (kind: "camera" | "microphone", name: string) => {
+      const found = (await listDevices(kind)).find((c) => c.label === name);
+      if (!found) throw new Error(`${name} isn't connected`);
+      return { deviceId: { exact: found.id } };
+    };
     const start = async () => {
       let wanted: MediaTrackConstraints = size;
-      if (spec.camera) {
-        const found = (await listCameras()).find((c) => c.label === spec.camera);
-        // Never another camera in its place: that could show someone who didn't expect it.
-        if (!found) throw new Error(`${spec.camera} isn't connected`);
-        wanted = { ...size, deviceId: { exact: found.id } };
-      }
+      if (spec.camera) wanted = { ...size, ...(await find("camera", spec.camera)) };
+      const audio = spec.sound && (spec.mic ? await find("microphone", spec.mic) : true);
       if (cam.stopped) return undefined;
-      return spec.sound ? media.getUserMedia({ video: wanted, audio: true }).catch(() => media.getUserMedia({ video: wanted })) : media.getUserMedia({ video: wanted });
+      if (!audio) return media.getUserMedia({ video: wanted });
+      try {
+        return await media.getUserMedia({ video: wanted, audio });
+      } catch {
+        const silent = await media.getUserMedia({ video: wanted });
+        if (!spec.mic) return silent;
+        // A microphone chosen by name is wanted: say so now, not after a recording without sound.
+        silent.getTracks().forEach((t) => t.stop());
+        throw new Error(`${spec.mic} couldn't be opened`);
+      }
     };
     start()
       .then(async (stream) => {
@@ -90,13 +106,19 @@ export class Webcams {
         cam.stream = stream;
         const [track] = stream.getVideoTracks();
         track?.addEventListener("ended", () => this.fail(cam, `${spec.camera || "The camera"} was disconnected`));
+        if (spec.mic)
+          stream.getAudioTracks()[0]?.addEventListener("ended", () => {
+            // The picture being recorded or sent matters more than stopping to say so.
+            if (this.recording || this.live) cam.micLost = true;
+            else this.fail(cam, `${spec.mic} was disconnected`);
+          });
         video.srcObject = stream;
         await video.play();
         this.loop(cam);
         // Once a camera is allowed, a browser tab can read their names.
-        camerasChanged();
+        devicesChanged();
       })
-      .catch((e: Error) => this.fail(cam, e.name === "NotAllowedError" ? "Camera access was refused" : spec.camera && e.name === "Error" ? e.message : `No camera: ${e.message}`));
+      .catch((e: Error) => this.fail(cam, e.name === "NotAllowedError" ? "Camera access was refused" : (spec.camera || spec.mic) && e.name === "Error" ? e.message : `No camera: ${e.message}`));
   }
 
   private fail(cam: Cam, message: string) {
@@ -160,6 +182,7 @@ export class Webcams {
     for (const cam of this.cams.values()) {
       if (cam.recorder?.state === "recording") cam.recorder.stop();
       cam.recorder = undefined;
+      if (cam.micLost && !this.live) this.fail(cam, `${cam.spec.mic} was disconnected, so the end of the recording has no sound`);
     }
   }
 

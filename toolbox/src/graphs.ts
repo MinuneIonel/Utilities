@@ -846,6 +846,7 @@ export const WORKFLOWS: Workflow[] = [
         { node: 1, param: "recipe", label: "Look" },
         { node: 0, param: "camera", label: "Camera" },
         { node: 0, param: "sound", label: "Record sound" },
+        { node: 0, param: "mic", label: "Microphone" },
       ],
       action: "Record",
       topic: "camera",

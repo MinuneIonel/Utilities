@@ -131,10 +131,41 @@ try {
   });
   check(await waitFor(async () => /live/.test(await card()) && (await now()).length === 1), "plugged in again, it carries on by itself", await card());
 
+  // The microphone, shown only while sound is recorded.
+  const mic = win.locator('.inspector select[aria-label="Microphone"]');
+  check((await mic.count()) === 0, "no microphone to pick while sound is off");
+  await win.locator('.inspector .field:has-text("Record sound") input, .inspector label:has-text("Record sound") input').first().click({ force: true });
+  await waitFor(async () => (await mic.locator("option").count()) > 2);
+  const mics = await mic.locator("option").allTextContents();
+  check(mics.length > 2 && mics[0] === "System default" && !mics.some((m) => m.startsWith("Default -")), "the picker lists the microphones", mics.join(", "));
+  const heard = () => win.evaluate(() => window.opened.filter((s) => s.active).map((s) => s.getAudioTracks()[0]?.label ?? "none"));
+  for (const name of mics.slice(-2)) {
+    await mic.selectOption(name);
+    check(await waitFor(async () => { const l = await heard(); return l.length === 1 && l[0].startsWith(name); }), `choosing ${name} listens to it, and only it`, (await heard()).join(", "));
+  }
+  await shot("microphone");
+  await win.evaluate((gone) => {
+    const md = navigator.mediaDevices;
+    const all = md.enumerateDevices.bind(md);
+    window.micPlugged = false;
+    md.enumerateDevices = async () => (await all()).filter((d) => window.micPlugged || !d.label.startsWith(gone));
+    const track = window.opened.find((s) => s.active).getAudioTracks()[0];
+    track.stop();
+    track.dispatchEvent(new Event("ended"));
+    md.dispatchEvent(new Event("devicechange"));
+  }, mics.at(-1));
+  check(await waitFor(async () => /disconnected|isn't connected/.test(await card())), "unplugging the microphone says so on the card", await card());
+  await win.evaluate(() => {
+    window.micPlugged = true;
+    navigator.mediaDevices.dispatchEvent(new Event("devicechange"));
+  });
+  check(await waitFor(async () => /live/.test(await card()) && (await heard())[0]?.startsWith(mics.at(-1))), "plugged in again, it's back with its sound", await card());
+
   // Simple view's webcam form has the picker too.
   await win.click('.mode-switch button:has-text("Simple")');
   await win.click('.simple-tile[data-workflow="webcam"]');
-  check(await waitFor(async () => (await win.locator('.simple-form select[aria-label="Camera"] option').count()) === 3), "Simple view has the picker too");
+  check(await waitFor(async () => (await win.locator('.simple-form select[aria-label="Camera"] option').count()) === 3), "Simple view has the camera picker too");
+  check((await win.locator('.simple-form select[aria-label="Microphone"] option').count()) === mics.length, "…and the microphone picker");
   await shot("simple");
 } catch (e) {
   check(false, "the check ran to its end", String(e).slice(0, 400));

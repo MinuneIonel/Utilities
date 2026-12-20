@@ -265,8 +265,8 @@ export type ParamDef = { advanced?: boolean } & (
   | { key: string; label: string; kind: "toggle" }
   /** A number of seconds, typed and shown as m:ss.d (it stays a number, so saved graphs keep working). */
   | { key: string; label: string; kind: "time" }
-  /** One of the computer's cameras, by name; "" is the first one (src/cameras.ts). */
-  | { key: string; label: string; kind: "camera" }
+  /** One of the computer's cameras or microphones, by name; "" lets the system choose (src/cameras.ts). */
+  | { key: string; label: string; kind: "camera" | "microphone" }
   /** Edited by a node-specific inspector panel (e.g. Dither Lab's effect stack). */
   | { key: string; label: string; kind: "custom" }
 );
