@@ -31,6 +31,7 @@ export function registerSyphon(getWindow) {
     }
   });
   // While live, Toolbox keeps its pace behind other windows (Resolume is usually in front) and isn't put to sleep.
+  const watched = new WeakSet();
   const setLive = (on) => {
     if (on && awake === undefined) awake = powerSaveBlocker.start("prevent-app-suspension");
     if (!on && awake !== undefined) {
@@ -42,8 +43,9 @@ export function registerSyphon(getWindow) {
     if (e.sender !== getWindow()?.webContents) return;
     e.sender.setBackgroundThrottling(!on && process.env.TOOLBOX_HIDDEN !== "1");
     setLive(on);
-    if (!on) return;
+    if (!on || watched.has(e.sender)) return;
+    watched.add(e.sender);
     // A window that closes or reloads says nothing more; it starts over if it needs Syphon again.
-    for (const gone of ["did-start-loading", "destroyed"]) e.sender.once(gone, () => setLive(false));
+    for (const gone of ["did-start-loading", "destroyed"]) e.sender.on(gone, () => setLive(false));
   });
 }
